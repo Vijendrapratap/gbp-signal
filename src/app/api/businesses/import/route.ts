@@ -55,9 +55,10 @@ export async function POST(request: Request) {
         qnaCount: 0,
         averageRating: lookup.business.averageRating || 0,
         reviewCount: lookup.business.reviewCount || 0,
-        isVerified: true,
+        isVerified: false,
         mapsUrl: lookup.business.mapsUrl || "",
         placeId: lookup.business.placeId || "",
+        gbpLocationName: "",
         gbpConnected: false,
       });
 

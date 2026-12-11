@@ -3,12 +3,15 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
+  AlertCircle,
   ArrowRight,
+  Building2,
   CheckCircle2,
   ClipboardList,
   Compass,
   Eye,
   FileText,
+  History,
   Loader2,
   Megaphone,
   MessageSquareText,
@@ -18,6 +21,7 @@ import {
   ShieldCheck,
   Wrench,
 } from "lucide-react";
+import type { FleetClientSummary } from "@/lib/db";
 import type {
   AuditPillarId,
   BusinessProfile,
@@ -33,31 +37,35 @@ import { FixWorkbenchTab } from "./FixWorkbenchTab";
 import { ReviewStudioTab } from "./ReviewStudioTab";
 import { PostsQnaTab } from "./PostsQnaTab";
 import { KeywordResearchPanel } from "./KeywordResearchPanel";
+import { FleetOverviewTab } from "./FleetOverviewTab";
+import { ActivityLedgerTab } from "./ActivityLedgerTab";
 import { IntakeModal } from "./IntakeModal";
 import { SettingsModal } from "./SettingsModal";
 
 interface GbpWorkbenchProps {
   initialBusinesses: BusinessProfile[];
+  initialFleet: FleetClientSummary[];
   initialWorkspace: BusinessWorkspace;
   initialIntegrations: IntegrationConfigStatus;
 }
 
-type WorkbenchTab = "audit" | "fixes" | "reviews" | "posts";
-
-const AGENT_PIPELINE_STEPS = [
-  "Identity & NAP Agent",
-  "Category & Keyword Agent",
-  "Fix Proposal Agent",
-  "30-Day Roadmap Agent",
-];
+type WorkbenchTab =
+  | "audit"
+  | "fixes"
+  | "reviews"
+  | "posts"
+  | "activity"
+  | "fleet";
 
 export function GbpWorkbench({
   initialBusinesses,
+  initialFleet,
   initialWorkspace,
   initialIntegrations,
 }: GbpWorkbenchProps) {
   const [businesses, setBusinesses] =
     useState<BusinessProfile[]>(initialBusinesses);
+  const [fleet, setFleet] = useState<FleetClientSummary[]>(initialFleet);
   const [workspace, setWorkspace] =
     useState<BusinessWorkspace>(initialWorkspace);
   const [integrations, setIntegrations] =
@@ -67,34 +75,66 @@ export function GbpWorkbench({
     "all"
   );
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [agentStepIdx, setAgentStepIdx] = useState<number | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    tone: "ok" | "error";
+  } | null>(null);
   const [canOperate, setCanOperate] = useState(true);
   const [intakeOpen, setIntakeOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  function notify(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+  function notify(message: string, tone: "ok" | "error" = "ok") {
+    setToast({ message, tone });
+    setTimeout(() => setToast(null), 4000);
   }
 
-  function syncBusinessList(updatedBusiness: BusinessProfile) {
+  async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(url, init);
+    const data = (await res.json().catch(() => ({}))) as T & {
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  async function refreshFleet() {
+    try {
+      const data = await requestJson<{
+        businesses: BusinessProfile[];
+        fleet: FleetClientSummary[];
+      }>("/api/businesses");
+      if (data.businesses) setBusinesses(data.businesses);
+      if (data.fleet) setFleet(data.fleet);
+    } catch {
+      // Keep existing fleet snapshot if refresh fails
+    }
+  }
+
+  function syncWorkspaceState(nextWorkspace: BusinessWorkspace) {
+    setWorkspace(nextWorkspace);
     setBusinesses((prev) => {
-      const exists = prev.some((b) => b.id === updatedBusiness.id);
-      if (!exists) return [updatedBusiness, ...prev];
-      return prev.map((b) => (b.id === updatedBusiness.id ? updatedBusiness : b));
+      const exists = prev.some((b) => b.id === nextWorkspace.business.id);
+      if (!exists) return [nextWorkspace.business, ...prev];
+      return prev.map((b) =>
+        b.id === nextWorkspace.business.id ? nextWorkspace.business : b
+      );
     });
+    void refreshFleet();
   }
 
   async function handleSelectBusiness(businessId: string) {
     setBusyKey("switch");
     try {
-      const res = await fetch(`/api/businesses/${businessId}`);
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        setSelectedPillar("all");
-      }
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
+        `/api/businesses/${businessId}`
+      );
+      setWorkspace(data.workspace);
+      setSelectedPillar("all");
+      if (activeTab === "fleet") setActiveTab("audit");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not load business", "error");
     } finally {
       setBusyKey(null);
     }
@@ -102,28 +142,18 @@ export function GbpWorkbench({
 
   async function handleRunAudit() {
     setBusyKey("audit");
-    setAgentStepIdx(0);
-    const timer = setInterval(() => {
-      setAgentStepIdx((prev) =>
-        prev === null ? 0 : Math.min(AGENT_PIPELINE_STEPS.length - 1, prev + 1)
-      );
-    }, 280);
-
     try {
-      const res = await fetch(`/api/businesses/${workspace.business.id}/audit`, {
-        method: "POST",
-      });
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        syncBusinessList(data.workspace.business);
-        notify(
-          `Audit complete — Score: ${data.workspace.latestAudit?.overallScore ?? 0}/100`
-        );
-      }
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
+        `/api/businesses/${workspace.business.id}/audit`,
+        { method: "POST" }
+      );
+      syncWorkspaceState(data.workspace);
+      notify(
+        `Audit complete — Score: ${data.workspace.latestAudit?.overallScore ?? 0}/100`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Audit failed", "error");
     } finally {
-      clearInterval(timer);
-      setAgentStepIdx(null);
       setBusyKey(null);
     }
   }
@@ -131,7 +161,10 @@ export function GbpWorkbench({
   async function handleApplyFix(fixId: string, editedValue?: string) {
     setBusyKey(fixId);
     try {
-      const res = await fetch(`/api/businesses/${workspace.business.id}/fixes`, {
+      const data = await requestJson<{
+        workspace: BusinessWorkspace;
+        syncNote?: string;
+      }>(`/api/businesses/${workspace.business.id}/fixes`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -140,41 +173,32 @@ export function GbpWorkbench({
           proposedValue: editedValue,
         }),
       });
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        syncBusinessList(data.workspace.business);
-        notify(data.syncNote || "Fix applied & audit score updated.");
-      }
+      syncWorkspaceState(data.workspace);
+      notify(data.syncNote || "Fix applied & audit score updated.");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not apply fix", "error");
     } finally {
       setBusyKey(null);
     }
   }
 
   async function handleApplyAllPending() {
-    const pending = workspace.fixes.filter((f) => f.status === "pending");
-    if (pending.length === 0) return;
     setBusyKey("apply_all");
     try {
-      let latestWorkspace = workspace;
-      for (const fix of pending) {
-        const res = await fetch(
-          `/api/businesses/${workspace.business.id}/fixes`,
-          {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ fixId: fix.id, action: "apply" }),
-          }
-        );
-        const data = await res.json();
-        if (data.workspace) {
-          latestWorkspace = data.workspace;
-        }
-      }
-      setWorkspace(latestWorkspace);
-      syncBusinessList(latestWorkspace.business);
+      const data = await requestJson<{
+        workspace: BusinessWorkspace;
+        syncNote: string;
+      }>(`/api/businesses/${workspace.business.id}/fixes`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "apply_all" }),
+      });
+      syncWorkspaceState(data.workspace);
+      notify(data.syncNote);
+    } catch (err) {
       notify(
-        `Applied ${pending.length} fixes — New Score: ${latestWorkspace.latestAudit?.overallScore ?? 0}/100`
+        err instanceof Error ? err.message : "Batch apply failed",
+        "error"
       );
     } finally {
       setBusyKey(null);
@@ -184,15 +208,20 @@ export function GbpWorkbench({
   async function handleDismissFix(fixId: string) {
     setBusyKey(fixId);
     try {
-      const res = await fetch(`/api/businesses/${workspace.business.id}/fixes`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fixId, action: "dismiss" }),
-      });
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-      }
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
+        `/api/businesses/${workspace.business.id}/fixes`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fixId, action: "dismiss" }),
+        }
+      );
+      syncWorkspaceState(data.workspace);
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Could not dismiss fix",
+        "error"
+      );
     } finally {
       setBusyKey(null);
     }
@@ -201,7 +230,7 @@ export function GbpWorkbench({
   async function handleDraftAllReviews() {
     setBusyKey("draft_all");
     try {
-      const res = await fetch(
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
         `/api/businesses/${workspace.business.id}/reviews`,
         {
           method: "PATCH",
@@ -209,11 +238,13 @@ export function GbpWorkbench({
           body: JSON.stringify({ action: "draft_all" }),
         }
       );
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        notify("Generated agent replies for all pending reviews.");
-      }
+      syncWorkspaceState(data.workspace);
+      notify("Generated agent replies for all pending reviews.");
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Failed to draft replies",
+        "error"
+      );
     } finally {
       setBusyKey(null);
     }
@@ -222,7 +253,7 @@ export function GbpWorkbench({
   async function handleDraftOneReview(reviewId: string, tone: ReplyTone) {
     setBusyKey(`draft_${reviewId}`);
     try {
-      const res = await fetch(
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
         `/api/businesses/${workspace.business.id}/reviews`,
         {
           method: "PATCH",
@@ -230,8 +261,12 @@ export function GbpWorkbench({
           body: JSON.stringify({ action: "draft", reviewId, tone }),
         }
       );
-      const data = await res.json();
-      if (data.workspace) setWorkspace(data.workspace);
+      syncWorkspaceState(data.workspace);
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Could not draft reply",
+        "error"
+      );
     } finally {
       setBusyKey(null);
     }
@@ -240,7 +275,7 @@ export function GbpWorkbench({
   async function handlePublishReply(reviewId: string, replyText: string) {
     setBusyKey(`pub_${reviewId}`);
     try {
-      const res = await fetch(
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
         `/api/businesses/${workspace.business.id}/reviews`,
         {
           method: "PATCH",
@@ -248,11 +283,13 @@ export function GbpWorkbench({
           body: JSON.stringify({ action: "publish", reviewId, replyText }),
         }
       );
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        notify("Review reply published & reputation score updated.");
-      }
+      syncWorkspaceState(data.workspace);
+      notify("Review reply published & reputation score updated.");
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Could not publish reply",
+        "error"
+      );
     } finally {
       setBusyKey(null);
     }
@@ -265,7 +302,7 @@ export function GbpWorkbench({
   }) {
     setBusyKey("add_review");
     try {
-      const res = await fetch(
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
         `/api/businesses/${workspace.business.id}/reviews`,
         {
           method: "POST",
@@ -273,11 +310,13 @@ export function GbpWorkbench({
           body: JSON.stringify(payload),
         }
       );
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        notify("Review logged with AI draft reply.");
-      }
+      syncWorkspaceState(data.workspace);
+      notify("Review logged with AI draft reply.");
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Could not save review",
+        "error"
+      );
     } finally {
       setBusyKey(null);
     }
@@ -286,16 +325,21 @@ export function GbpWorkbench({
   async function handleGeneratePost(postType: GbpPostType, topic?: string) {
     setBusyKey("gen_post");
     try {
-      const res = await fetch(`/api/businesses/${workspace.business.id}/posts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ postType, topic }),
-      });
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        notify("Drafted new Google Business Profile post.");
-      }
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
+        `/api/businesses/${workspace.business.id}/posts`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ postType, topic }),
+        }
+      );
+      syncWorkspaceState(data.workspace);
+      notify("Drafted new Google Business Profile post.");
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Could not draft post",
+        "error"
+      );
     } finally {
       setBusyKey(null);
     }
@@ -304,16 +348,21 @@ export function GbpWorkbench({
   async function handlePublishPost(postId: string) {
     setBusyKey(`pub_post_${postId}`);
     try {
-      const res = await fetch(`/api/businesses/${workspace.business.id}/posts`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ postId, status: "published" }),
-      });
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        notify("Google Post published & engagement score updated.");
-      }
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
+        `/api/businesses/${workspace.business.id}/posts`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ postId, status: "published" }),
+        }
+      );
+      syncWorkspaceState(data.workspace);
+      notify("Google Post published & 30-day freshness updated.");
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Could not publish post",
+        "error"
+      );
     } finally {
       setBusyKey(null);
     }
@@ -322,14 +371,17 @@ export function GbpWorkbench({
   async function handleGenerateQna() {
     setBusyKey("gen_qna");
     try {
-      const res = await fetch(`/api/businesses/${workspace.business.id}/qna`, {
-        method: "POST",
-      });
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        notify("Generated seed Q&A entries.");
-      }
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
+        `/api/businesses/${workspace.business.id}/qna`,
+        { method: "POST" }
+      );
+      syncWorkspaceState(data.workspace);
+      notify("Generated Website FAQs for AI-answer readiness.");
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Could not generate FAQs",
+        "error"
+      );
     } finally {
       setBusyKey(null);
     }
@@ -338,16 +390,21 @@ export function GbpWorkbench({
   async function handlePublishQna(qnaId: string) {
     setBusyKey(`pub_qna_${qnaId}`);
     try {
-      const res = await fetch(`/api/businesses/${workspace.business.id}/qna`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ qnaId, status: "published" }),
-      });
-      const data = await res.json();
-      if (data.workspace) {
-        setWorkspace(data.workspace);
-        notify("Q&A published & profile completeness updated.");
-      }
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
+        `/api/businesses/${workspace.business.id}/qna`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ qnaId, status: "published" }),
+        }
+      );
+      syncWorkspaceState(data.workspace);
+      notify("FAQ marked published & AI-answer readiness updated.");
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Could not publish FAQ",
+        "error"
+      );
     } finally {
       setBusyKey(null);
     }
@@ -411,7 +468,7 @@ export function GbpWorkbench({
                 value={workspace.business.id}
                 onChange={(e) => handleSelectBusiness(e.target.value)}
                 disabled={busyKey === "switch"}
-                className="h-9 px-3 text-xs sm:text-sm font-medium bg-paper-elevated border border-[var(--rule-strong)] rounded-[6px] text-ink max-w-[200px] sm:max-w-[280px] truncate focus:outline-none focus:border-[var(--signal)]"
+                className="h-9 px-3 text-xs sm:text-sm font-medium bg-paper-elevated border border-[var(--rule-strong)] rounded-[6px] text-ink max-w-[200px] sm:max-w-[270px] truncate focus:outline-none focus:border-[var(--signal)]"
               >
                 {businesses.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -500,87 +557,89 @@ export function GbpWorkbench({
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
         {toast && (
-          <div className="fixed bottom-5 right-5 z-40 px-4 py-2.5 text-xs font-medium bg-ink text-paper rounded-[8px] shadow-[var(--shadow-float)] flex items-center gap-2 animate-enter">
-            <CheckCircle2 className="w-4 h-4 text-[var(--signal-bright)]" />
-            <span>{toast}</span>
+          <div
+            role="status"
+            className={`fixed bottom-5 right-5 z-40 px-4 py-2.5 text-xs font-medium rounded-[8px] shadow-[var(--shadow-float)] flex items-center gap-2 animate-enter ${
+              toast.tone === "error"
+                ? "bg-[var(--critical)] text-white"
+                : "bg-ink text-paper"
+            }`}
+          >
+            {toast.tone === "error" ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-[var(--signal-bright)] shrink-0" />
+            )}
+            <span>{toast.message}</span>
           </div>
         )}
 
-        {/* Live Multi-Agent Pipeline Strip when Audit Runs */}
-        {agentStepIdx !== null && (
-          <div className="ledger-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-paper-elevated animate-enter">
-            <div className="flex items-center gap-2 text-xs font-medium text-ink">
-              <Loader2 className="w-4 h-4 text-[var(--signal)] animate-spin" />
-              <span>Multi-Agent Pipeline Running:</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {AGENT_PIPELINE_STEPS.map((step, i) => (
-                <span
-                  key={step}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-mono rounded-[5px] border transition-colors ${
-                    i < agentStepIdx
-                      ? "bg-[var(--signal-soft)] text-[var(--signal)] border-[rgba(15,107,74,0.22)]"
-                      : i === agentStepIdx
-                        ? "bg-ink text-paper border-ink"
-                        : "bg-paper-recessed text-ink-muted border-[var(--rule)]"
-                  }`}
-                >
-                  {i < agentStepIdx && <CheckCircle2 className="w-3 h-3" />}
-                  {step}
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <ScoreLedger
-          business={workspace.business}
-          audit={workspace.latestAudit}
-          fixes={workspace.fixes}
-          selectedPillar={selectedPillar}
-          onSelectPillar={(pillar) => {
-            setSelectedPillar(pillar);
-            setActiveTab("audit");
-          }}
-          onJumpToFixes={() => setActiveTab("fixes")}
-        />
-
-        {/* Recommended Next Move Bar */}
-        <div className="ledger-recessed px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start sm:items-center gap-3 min-w-0">
-            <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 bg-[var(--signal-soft)] text-[var(--signal)] border border-[rgba(15,107,74,0.22)] rounded-[4px] shrink-0">
-              {nextMove.eyebrow}
+        {/* Honest Server Status Indicator */}
+        {(busyKey === "audit" || busyKey === "apply_all") && (
+          <div className="ledger-card px-4 py-3 flex items-center gap-2.5 text-xs font-medium text-ink animate-enter">
+            <Loader2 className="w-4 h-4 text-[var(--signal)] animate-spin" />
+            <span>
+              {busyKey === "audit"
+                ? "Running GBP completeness audit and generating updated fix proposals..."
+                : "Applying all pending fixes and recalculating profile score..."}
             </span>
-            <div className="min-w-0">
-              <span className="text-sm font-semibold text-ink">
-                {nextMove.title}
-              </span>
-              <span className="hidden md:inline text-xs text-ink-secondary ml-2">
-                — {nextMove.detail}
-              </span>
-            </div>
           </div>
+        )}
 
-          {nextMove.destination === "report" ? (
-            <Link
-              href={`/report/${workspace.business.slug}`}
-              target="_blank"
-              className="btn-transition inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-[var(--signal)] bg-paper-elevated hover:bg-paper border border-[rgba(15,107,74,0.25)] rounded-[6px] shrink-0"
-            >
-              <span>{nextMove.action}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setActiveTab(nextMove.destination as WorkbenchTab)}
-              className="btn-transition inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-[var(--signal)] bg-paper-elevated hover:bg-paper border border-[rgba(15,107,74,0.25)] rounded-[6px] cursor-pointer shrink-0"
-            >
-              <span>{nextMove.action}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
+        {activeTab !== "fleet" && (
+          <>
+            <ScoreLedger
+              business={workspace.business}
+              audit={workspace.latestAudit}
+              fixes={workspace.fixes}
+              selectedPillar={selectedPillar}
+              onSelectPillar={(pillar) => {
+                setSelectedPillar(pillar);
+                setActiveTab("audit");
+              }}
+              onJumpToFixes={() => setActiveTab("fixes")}
+            />
+
+            {/* Recommended Next Move Bar */}
+            <div className="ledger-recessed px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 bg-[var(--signal-soft)] text-[var(--signal)] border border-[rgba(15,107,74,0.22)] rounded-[4px] shrink-0">
+                  {nextMove.eyebrow}
+                </span>
+                <div className="min-w-0">
+                  <span className="text-sm font-semibold text-ink">
+                    {nextMove.title}
+                  </span>
+                  <span className="hidden md:inline text-xs text-ink-secondary ml-2">
+                    — {nextMove.detail}
+                  </span>
+                </div>
+              </div>
+
+              {nextMove.destination === "report" ? (
+                <Link
+                  href={`/report/${workspace.business.slug}`}
+                  target="_blank"
+                  className="btn-transition inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-[var(--signal)] bg-paper-elevated hover:bg-paper border border-[rgba(15,107,74,0.25)] rounded-[6px] shrink-0"
+                >
+                  <span>{nextMove.action}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveTab(nextMove.destination as WorkbenchTab)
+                  }
+                  className="btn-transition inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-[var(--signal)] bg-paper-elevated hover:bg-paper border border-[rgba(15,107,74,0.25)] rounded-[6px] cursor-pointer shrink-0"
+                >
+                  <span>{nextMove.action}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </>
+        )}
 
         {/* Segmented Pill Workspace Navigation */}
         <nav
@@ -609,11 +668,21 @@ export function GbpWorkbench({
               },
               {
                 id: "posts" as const,
-                label: "Posts & Q&A",
+                label: "Posts & FAQs",
                 icon: Megaphone,
-                badge:
-                  workspace.posts.filter((p) => p.status === "draft").length +
-                  workspace.qna.filter((q) => q.status === "draft").length,
+                badge: unpublishedContentCount,
+              },
+              {
+                id: "activity" as const,
+                label: "Activity Log",
+                icon: History,
+                badge: workspace.activities?.length ?? 0,
+              },
+              {
+                id: "fleet" as const,
+                label: "All Clients",
+                icon: Building2,
+                badge: fleet.length,
               },
             ].map((tab) => {
               const Icon = tab.icon;
@@ -708,14 +777,26 @@ export function GbpWorkbench({
             onPublishQna={handlePublishQna}
           />
         )}
+
+        {activeTab === "activity" && (
+          <ActivityLedgerTab activities={workspace.activities ?? []} />
+        )}
+
+        {activeTab === "fleet" && (
+          <FleetOverviewTab
+            fleet={fleet}
+            activeBusinessId={workspace.business.id}
+            onSelectBusiness={handleSelectBusiness}
+            onOpenIntake={() => setIntakeOpen(true)}
+          />
+        )}
       </main>
 
       <IntakeModal
         open={intakeOpen}
         onClose={() => setIntakeOpen(false)}
         onCreated={(newWs) => {
-          setWorkspace(newWs);
-          syncBusinessList(newWs.business);
+          syncWorkspaceState(newWs);
           setSelectedPillar("all");
           setActiveTab("audit");
           notify(`Imported & audited ${newWs.business.name}`);
@@ -732,10 +813,7 @@ export function GbpWorkbench({
         modelConfigured={modelConfigured}
         onClose={() => setSettingsOpen(false)}
         onUpdated={(nextStatus) => setIntegrations(nextStatus)}
-        onLocationBound={(nextWorkspace) => {
-          setWorkspace(nextWorkspace);
-          syncBusinessList(nextWorkspace.business);
-        }}
+        onLocationBound={(nextWorkspace) => syncWorkspaceState(nextWorkspace)}
       />
     </div>
   );

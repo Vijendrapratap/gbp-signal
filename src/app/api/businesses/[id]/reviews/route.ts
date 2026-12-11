@@ -1,11 +1,13 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { requireApiSecret } from "@/lib/auth";
 import {
   createReview,
   getBusinessByIdOrSlug,
   getBusinessWorkspace,
   listReviews,
+  logActivity,
   updateReview,
 } from "@/lib/db";
 import { generateReviewReplyDraft } from "@/lib/agents/review-agent";
@@ -30,6 +32,8 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const denied = requireApiSecret(request);
+  if (denied) return denied;
   const { id } = await params;
   const business = getBusinessByIdOrSlug(id);
   if (!business) {
@@ -73,6 +77,8 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const denied = requireApiSecret(request);
+  if (denied) return denied;
   const { id } = await params;
   const business = getBusinessByIdOrSlug(id);
   if (!business) {
@@ -88,17 +94,30 @@ export async function PATCH(
   const reviews = listReviews(business.id);
 
   if (action === "draft_all") {
-    for (const review of reviews.filter((r) => r.replyStatus !== "published")) {
-      const selectedTone =
-        tone ?? (review.rating <= 3 ? "service_recovery" : "warm_local");
-      const draft = await generateReviewReplyDraft(business, review, selectedTone);
-      updateReview(review.id, {
-        draftReplyText: draft.draftReplyText,
-        keywordsUsed: draft.keywordsUsed,
-        replyTone: draft.replyTone,
-        replyStatus: "drafted",
-      });
+    const pending = reviews.filter((r) => r.replyStatus !== "published");
+    const CHUNK_SIZE = 4;
+    for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
+      const batch = pending.slice(i, i + CHUNK_SIZE);
+      await Promise.all(
+        batch.map(async (review) => {
+          const selectedTone =
+            tone ?? (review.rating <= 3 ? "service_recovery" : "warm_local");
+          const draft = await generateReviewReplyDraft(business, review, selectedTone);
+          updateReview(review.id, {
+            draftReplyText: draft.draftReplyText,
+            keywordsUsed: draft.keywordsUsed,
+            replyTone: draft.replyTone,
+            replyStatus: "drafted",
+          });
+        })
+      );
     }
+    logActivity({
+      businessId: business.id,
+      actor: "agent",
+      actionType: "reviews_drafted",
+      summary: `Drafted replies for ${pending.length} pending reviews`,
+    });
     const workspace = getBusinessWorkspace(business.id);
     return NextResponse.json({ workspace });
   }
@@ -131,6 +150,13 @@ export async function PATCH(
     replyText: finalReply,
     draftReplyText: finalReply,
     replyStatus: "published",
+  });
+
+  logActivity({
+    businessId: business.id,
+    actor: "operator",
+    actionType: "review_replied",
+    summary: `Published reply to ${target.authorName}'s ${target.rating}★ review`,
   });
 
   const workspace = await runFullAuditAndGenerateFixes(business.id);

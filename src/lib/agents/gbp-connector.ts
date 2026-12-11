@@ -32,7 +32,7 @@ export async function lookupGooglePlace(query: string): Promise<PlacesLookupResu
           "Content-Type": "application/json",
           "X-Goog-Api-Key": googlePlacesApiKey,
           "X-Goog-FieldMask":
-            "places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.websiteUri,places.primaryTypeDisplayName,places.rating,places.userRatingCount,places.googleMapsUri,places.editorialSummary,places.reviews",
+            "places.id,places.displayName,places.formattedAddress,places.addressComponents,places.nationalPhoneNumber,places.websiteUri,places.primaryTypeDisplayName,places.rating,places.userRatingCount,places.googleMapsUri,places.editorialSummary,places.reviews",
         },
         body: JSON.stringify({ textQuery: query, maxResultCount: 1 }),
         signal: AbortSignal.timeout(12000),
@@ -51,6 +51,11 @@ export async function lookupGooglePlace(query: string): Promise<PlacesLookupResu
         id?: string;
         displayName?: { text?: string };
         formattedAddress?: string;
+        addressComponents?: Array<{
+          longText?: string;
+          shortText?: string;
+          types?: string[];
+        }>;
         nationalPhoneNumber?: string;
         websiteUri?: string;
         primaryTypeDisplayName?: { text?: string };
@@ -75,18 +80,32 @@ export async function lookupGooglePlace(query: string): Promise<PlacesLookupResu
       };
     }
 
+    const components = place.addressComponents ?? [];
+    const findComponent = (type: string, short = false) => {
+      const found = components.find((c) => c.types?.includes(type));
+      return short ? found?.shortText || found?.longText || "" : found?.longText || "";
+    };
+
     const parts = (place.formattedAddress || "").split(",").map((s) => s.trim());
+    const streetFromComponents = [
+      findComponent("street_number"),
+      findComponent("route"),
+    ]
+      .filter(Boolean)
+      .join(" ");
 
     return {
       found: true,
-      message: "Fetched live listing details from Google Places API.",
+      message:
+        "Fetched live listing details from Google Places API (capped at 5 reviews; connect GBP OAuth for full managed sync).",
       business: {
         name: place.displayName?.text || query,
         primaryCategory: place.primaryTypeDisplayName?.text || "Local Business",
-        address: parts[0] || place.formattedAddress || "",
-        city: parts[1] || "",
-        state: (parts[2] || "").split(" ")[0] || "",
-        postalCode: (parts[2] || "").split(" ")[1] || "",
+        address: streetFromComponents || parts[0] || place.formattedAddress || "",
+        city: findComponent("locality") || findComponent("postal_town") || parts[1] || "",
+        state: findComponent("administrative_area_level_1", true) || (parts[2] || "").split(" ")[0] || "",
+        postalCode: findComponent("postal_code") || (parts[2] || "").split(" ")[1] || "",
+        country: findComponent("country", true) || "US",
         phone: place.nationalPhoneNumber || "",
         website: place.websiteUri || "",
         description: place.editorialSummary?.text || "",
@@ -94,7 +113,7 @@ export async function lookupGooglePlace(query: string): Promise<PlacesLookupResu
         reviewCount: place.userRatingCount || 0,
         mapsUrl: place.googleMapsUri || "",
         placeId: place.id || "",
-        isVerified: true,
+        isVerified: false,
       },
       reviews: (place.reviews || [])
         .filter((r) => r.text?.text)
@@ -188,6 +207,27 @@ export function buildGbpUpdate(
     return { updateMask: "regularHours", body: { regularHours: { periods } } };
   }
 
+  if (field === "services") {
+    let items: Array<{ name: string; description?: string }>;
+    try {
+      items = JSON.parse(value) as Array<{ name: string; description?: string }>;
+    } catch {
+      return null;
+    }
+    const serviceItems = items
+      .filter((s) => s?.name?.trim())
+      .map((s) => ({
+        freeFormServiceItem: {
+          label: {
+            displayName: s.name.trim(),
+            description: s.description?.trim() || undefined,
+          },
+        },
+      }));
+    if (serviceItems.length === 0) return null;
+    return { updateMask: "serviceItems", body: { serviceItems } };
+  }
+
   return null;
 }
 
@@ -267,7 +307,9 @@ export async function pushUpdateToGbpApi(payload: {
   const localOnly =
     payload.field === "schema"
       ? "Saved on this desk. JSON-LD goes on the website. Google Business Profile does not accept it."
-      : "Saved on this desk. Google accepts description, website, and hours from this queue. Categories, services, and attributes stay here until they use Google's own ids.";
+      : payload.field === "secondaryCategories"
+        ? "Saved on this desk. Google prohibits updating categories via the API updateMask — update secondary categories in the GBP dashboard."
+        : "Saved on this desk. Google accepts description, website, hours, and services from this queue.";
 
   const update = buildGbpUpdate(payload.field, payload.value);
   if (!update) {

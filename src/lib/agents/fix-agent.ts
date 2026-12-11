@@ -89,25 +89,25 @@ export async function generateFixProposals(
   const issueStatus = (id: string) =>
     audit.issues.find((i) => i.id === id)?.status ?? "missing";
 
-  // 1. Business Description optimization
-  let proposedDesc = buildDeterministicDescription(business);
-  const llmDesc = await callLlmJson<{ description: string }>(
-    "You write policy-compliant Google Business Profile descriptions. Rules: 580-735 characters, natural English, no ALL CAPS, no URLs/emojis, weave primary category, city, and top services organically. Return JSON {\"description\": string}.",
-    JSON.stringify({
-      name: business.name,
-      category: business.primaryCategory,
-      city: business.city,
-      state: business.state,
-      services: business.services.map((s) => s.name),
-      targetKeywords: business.targetKeywords,
-      currentDescription: business.description,
-    })
-  );
-  if (llmDesc?.data?.description && llmDesc.data.description.length >= 300) {
-    proposedDesc = llmDesc.data.description.slice(0, 745);
-  }
-
+  // 1. Business Description optimization (only invoke LLM when check actually needs fixing)
   if (issueStatus("desc-len") !== "passed" || issueStatus("desc-geo") !== "passed") {
+    let proposedDesc = buildDeterministicDescription(business);
+    const llmDesc = await callLlmJson<{ description: string }>(
+      "You write policy-compliant Google Business Profile descriptions. Rules: 580-735 characters, natural English, no ALL CAPS, no URLs/emojis, weave primary category, city, and top services organically. Return JSON {\"description\": string}.",
+      JSON.stringify({
+        name: business.name,
+        category: business.primaryCategory,
+        city: business.city,
+        state: business.state,
+        services: business.services.map((s) => s.name),
+        targetKeywords: business.targetKeywords,
+        currentDescription: business.description,
+      })
+    );
+    if (llmDesc?.data?.description && llmDesc.data.description.length >= 300) {
+      proposedDesc = llmDesc.data.description.slice(0, 745);
+    }
+
     fixes.push({
       id: crypto.randomUUID(),
       businessId: business.id,

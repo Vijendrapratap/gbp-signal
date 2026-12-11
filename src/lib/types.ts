@@ -76,7 +76,7 @@ export interface KeywordOpportunity {
   keyword: string;
   intent: "transactional" | "local_pack" | "service" | "near_me";
   presentInProfile: boolean;
-  estimatedMonthlyDemand: "High" | "Medium" | "Emerging";
+  estimatedMonthlyDemand: "Not connected" | "Core Focus" | "Supporting";
   recommendedPlacement: string;
 }
 
@@ -88,6 +88,7 @@ export interface CompetitorBenchmark {
   photosCount: number;
   postsLast30d: number;
   estimatedPackRank: number;
+  source?: "places_api" | "illustrative";
 }
 
 export interface RoadmapStep {
@@ -191,6 +192,16 @@ export interface QnaItem {
   createdAt: string;
 }
 
+export interface ActivityLogEntry {
+  id: string;
+  businessId: string;
+  actor: "agent" | "operator" | "gbp_sync";
+  actionType: string;
+  summary: string;
+  detail: string;
+  createdAt: string;
+}
+
 export interface BusinessWorkspace {
   business: BusinessProfile;
   latestAudit: AuditReport | null;
@@ -198,6 +209,7 @@ export interface BusinessWorkspace {
   reviews: BusinessReview[];
   posts: GbpPost[];
   qna: QnaItem[];
+  activities: ActivityLogEntry[];
 }
 
 export interface IntegrationConfigStatus {

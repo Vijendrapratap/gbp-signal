@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createBusiness, listBusinesses } from "@/lib/db";
+import { requireApiSecret } from "@/lib/auth";
+import { createBusiness, listBusinesses, listFleetSummaries } from "@/lib/db";
 import { ensureSeeded } from "@/lib/seed";
 import { runFullAuditAndGenerateFixes } from "@/lib/workspace-service";
 
@@ -34,19 +35,23 @@ const CreateBusinessSchema = z.object({
   qnaCount: z.number().int().min(0).default(0),
   averageRating: z.number().min(0).max(5).default(0),
   reviewCount: z.number().int().min(0).default(0),
-  isVerified: z.boolean().default(true),
+  isVerified: z.boolean().default(false),
   mapsUrl: z.string().default(""),
   placeId: z.string().default(""),
+  gbpLocationName: z.string().default(""),
   gbpConnected: z.boolean().default(false),
 });
 
 export async function GET() {
   await ensureSeeded();
   const businesses = listBusinesses();
-  return NextResponse.json({ businesses });
+  const fleet = listFleetSummaries();
+  return NextResponse.json({ businesses, fleet });
 }
 
 export async function POST(request: Request) {
+  const denied = requireApiSecret(request);
+  if (denied) return denied;
   try {
     const body = await request.json();
     const parsed = CreateBusinessSchema.safeParse(body);

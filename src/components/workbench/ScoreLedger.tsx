@@ -146,7 +146,9 @@ export function ScoreLedger({
                   >
                     {score}
                   </span>
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-ink-muted mt-1">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-ink-muted mt-1 text-center leading-tight">
+                    Completeness
+                    <br />
                     Grade {grade}
                   </span>
                 </div>

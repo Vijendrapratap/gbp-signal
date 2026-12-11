@@ -6,8 +6,10 @@ import type {
   BusinessProfile,
   BusinessReview,
   CompetitorBenchmark,
+  GbpPost,
   KeywordOpportunity,
   PillarScore,
+  QnaItem,
   RoadmapStep,
 } from "../types";
 import { getVerticalKnowledge, interpolateTemplate } from "./gbp-catalog";
@@ -16,6 +18,8 @@ import { callLlmJson } from "./llm";
 interface AuditInput {
   business: BusinessProfile;
   reviews: BusinessReview[];
+  posts?: GbpPost[];
+  qna?: QnaItem[];
 }
 
 function buildPillarCheck(
@@ -82,35 +86,39 @@ function buildKeywordMatrix(business: BusinessProfile): KeywordOpportunity[] {
       keyword,
       intent,
       presentInProfile,
-      estimatedMonthlyDemand: idx < 2 ? "High" : idx < 4 ? "Medium" : "Emerging",
+      estimatedMonthlyDemand: "Not connected",
       recommendedPlacement: presentInProfile
         ? "Reinforce in weekly GBP Posts & Review Replies"
-        : "Add to Business Description, Services & Seed Q&A",
+        : "Add to Business Description, Services & Website FAQ Schema",
     };
   });
 }
 
-function buildCompetitors(business: BusinessProfile): CompetitorBenchmark[] {
-  const city = business.city || "Local";
+function buildCompetitors(
+  business: BusinessProfile,
+  postsLast30d: number
+): CompetitorBenchmark[] {
   const cat = business.primaryCategory;
   return [
     {
-      name: `${city} Premier ${cat}`,
-      rating: 4.9,
-      reviews: Math.max(95, business.reviewCount + 52),
+      name: `Top-3 Pack Target (${cat}) — Illustrative`,
+      rating: 4.8,
+      reviews: Math.max(85, business.reviewCount + 45),
       categoriesCount: 4,
-      photosCount: 38,
+      photosCount: 30,
       postsLast30d: 4,
       estimatedPackRank: 1,
+      source: "illustrative",
     },
     {
-      name: `Metro ${cat} Group`,
-      rating: 4.7,
-      reviews: Math.max(64, business.reviewCount + 28),
+      name: `Category Median (${cat}) — Illustrative`,
+      rating: 4.5,
+      reviews: Math.max(40, business.reviewCount + 15),
       categoriesCount: 3,
-      photosCount: 24,
-      postsLast30d: 3,
+      photosCount: 18,
+      postsLast30d: 2,
       estimatedPackRank: 2,
+      source: "illustrative",
     },
     {
       name: business.name,
@@ -118,8 +126,9 @@ function buildCompetitors(business: BusinessProfile): CompetitorBenchmark[] {
       reviews: business.reviewCount,
       categoriesCount: 1 + business.secondaryCategories.length,
       photosCount: business.photosCount,
-      postsLast30d: business.postsCount,
+      postsLast30d,
       estimatedPackRank: business.reviewCount >= 60 ? 3 : 6,
+      source: "illustrative",
     },
   ];
 }
@@ -167,13 +176,13 @@ function buildRoadmap(
     {
       id: "rm-4",
       week: "Week 2",
-      title: "Seed Top 5 Customer Q&As and Expand Service Catalog",
+      title: "Publish Website FAQPage Schema & Service Catalog for AI Answers",
       category: "Profile Fix",
       effort: "30m",
       impact: "Medium",
       actionDetail:
-        "Publish high-intent pre-sales questions & answers and detailed descriptions for every core service.",
-      completed: !hasCritical("qna-count") && !hasCritical("services-depth"),
+        "Deploy FAQPage JSON-LD on your site and complete service descriptions so Google's AI 'Ask' button pulls accurate answers.",
+      completed: !hasCritical("ai-answer-readiness") && !hasCritical("services-depth"),
     },
     {
       id: "rm-5",
@@ -202,6 +211,8 @@ function buildRoadmap(
 export async function runAuditAgent({
   business,
   reviews,
+  posts = [],
+  qna = [],
 }: AuditInput): Promise<AuditReport> {
   const knowledge = getVerticalKnowledge(business.primaryCategory);
   const issues: AuditIssue[] = [];
@@ -221,6 +232,20 @@ export async function runAuditAgent({
     reviews.length === 0
       ? 1
       : (reviews.length - unansweredCount) / reviews.length;
+  const isVerifiedListing = Boolean(business.isVerified || business.gbpLocationName);
+
+  const thirtyDaysAgo = Date.now() - 30 * 86400000;
+  const recentPublishedPosts = posts.filter(
+    (p) =>
+      p.status === "published" &&
+      new Date(p.createdAt).getTime() >= thirtyDaysAgo
+  ).length;
+  const postsLast30d =
+    posts.length > 0 ? recentPublishedPosts : business.postsCount;
+  const publishedFaqsCount =
+    qna.length > 0
+      ? qna.filter((item) => item.status === "published").length
+      : business.qnaCount;
 
   // Pillar 1: Identity & Categories (20 pts)
   issues.push({
@@ -228,13 +253,13 @@ export async function runAuditAgent({
     pillar: "identity",
     severity: "critical",
     title: "Google Business Profile Verification",
-    detail: business.isVerified
-      ? "Listing is verified and eligible for Google Maps & Local 3-Pack."
-      : "Profile is not marked verified — unverified listings cannot rank or reply to reviews.",
-    impact: "Required foundation for all Local Pack rankings.",
-    recommendation: "Complete postcard, video, or phone verification in GBP Manager.",
-    pointsLost: business.isVerified ? 0 : 8,
-    status: business.isVerified ? "passed" : "missing",
+    detail: isVerifiedListing
+      ? "Listing is verified or linked to an active GBP location."
+      : "Verification is unconfirmed — link your GBP location in Connectors or mark verified after confirming in Google Business Profile.",
+    impact: "Required foundation for all Local Pack visibility and review replies.",
+    recommendation: "Complete verification in GBP Manager and bind locations/{id} in Connectors.",
+    pointsLost: isVerifiedListing ? 0 : 8,
+    status: isVerifiedListing ? "passed" : "missing",
   });
 
   issues.push({
@@ -442,28 +467,31 @@ export async function runAuditAgent({
     severity: "medium",
     title: "Google Posts Freshness (Last 30 Days)",
     detail:
-      business.postsCount >= 2
-        ? `${business.postsCount} recent Google Posts active.`
-        : `Only ${business.postsCount} Google Posts published recently.`,
+      postsLast30d >= 2
+        ? `${postsLast30d} Google Posts published in the last 30 days.`
+        : `Only ${postsLast30d} Google Posts published in the last 30 days.`,
     impact: "Weekly Offers & Updates signal active business operations and highlight promotions on the SERP.",
     recommendation: "Publish at least 1 Update or Offer post per week using the Posts Studio.",
-    pointsLost: business.postsCount >= 2 ? 0 : business.postsCount === 1 ? 2 : 5,
-    status: business.postsCount >= 2 ? "passed" : business.postsCount === 1 ? "partial" : "missing",
+    pointsLost: postsLast30d >= 2 ? 0 : postsLast30d === 1 ? 2 : 5,
+    status: postsLast30d >= 2 ? "passed" : postsLast30d === 1 ? "partial" : "missing",
   });
 
+  const aiReady =
+    publishedFaqsCount >= 2 && descLen >= 300 && detailedServices >= 2;
+  const aiPartial = publishedFaqsCount >= 1 || detailedServices >= 2;
+
   issues.push({
-    id: "qna-count",
+    id: "ai-answer-readiness",
     pillar: "engagement",
     severity: "medium",
-    title: "Pre-Seeded Profile Q&A",
-    detail:
-      business.qnaCount >= 3
-        ? `${business.qnaCount} Q&A entries seeded.`
-        : `Only ${business.qnaCount} Q&A entries present — prospects' common objections go unanswered.`,
-    impact: "Seeded Q&A prevents competitors/random users from answering inaccurately and adds long-tail relevance.",
-    recommendation: "Seed 3–5 FAQ pairs covering pricing, parking/hours, insurance/financing, and booking.",
-    pointsLost: business.qnaCount >= 3 ? 0 : 4,
-    status: business.qnaCount >= 3 ? "passed" : "missing",
+    title: "AI-Answer & Website FAQ Readiness",
+    detail: aiReady
+      ? `${publishedFaqsCount} structured FAQs + detailed services ready for Google's AI 'Ask' answers & FAQPage schema.`
+      : `Google retired the legacy GBP Q&A API in favor of AI-generated answers. Currently ${publishedFaqsCount} website FAQs published (${detailedServices} detailed services).`,
+    impact: "Google's AI 'Ask' button pulls directly from website FAQPage schema, services, and reviews.",
+    recommendation: "Generate Website FAQs in the Posts & FAQs tab and embed the FAQPage JSON-LD on your site.",
+    pointsLost: aiReady ? 0 : aiPartial ? 2 : 4,
+    status: aiReady ? "passed" : aiPartial ? "partial" : "missing",
   });
 
   // Pillar 6: Conversion & Attributes (10 pts)
@@ -507,19 +535,19 @@ export async function runAuditAgent({
     buildPillarCheck(issues, "relevance", "Keywords & Relevance", 20),
     buildPillarCheck(issues, "nap_schema", "NAP & Local Schema", 15),
     buildPillarCheck(issues, "reputation", "Reputation & Reviews", 20),
-    buildPillarCheck(issues, "engagement", "Media, Posts & Q&A", 15),
+    buildPillarCheck(issues, "engagement", "Media, Posts & AI FAQs", 15),
     buildPillarCheck(issues, "local_pack", "3-Pack & Attributes", 10),
   ];
 
   const overallScore = pillarScores.reduce((sum, p) => sum + p.score, 0);
   const missingPointsCount = issues.filter((i) => i.status !== "passed").length;
   const keywordOpportunities = buildKeywordMatrix(business);
-  const competitorBenchmarks = buildCompetitors(business);
+  const competitorBenchmarks = buildCompetitors(business, postsLast30d);
   const roadmap = buildRoadmap(business, issues);
 
   let engineMode: AuditReport["engineMode"] = "expert_rubric";
-  let engineLabel = "32-Point GBP Expert Rubric";
-  let executiveSummary = `${business.name} scores ${overallScore}/100 (Grade ${computeGrade(overallScore)}) with ${missingPointsCount} actionable visibility gaps. Addressing secondary categories, profile description depth, service catalog copy, and unanswered customer reviews offers the fastest path into the ${business.city || "local"} Google 3-Pack.`;
+  let engineLabel = "32-Point GBP Completeness Rubric";
+  let executiveSummary = `${business.name} scores ${overallScore}/100 (Grade ${computeGrade(overallScore)}) for GBP completeness & AI-answer readiness, with ${missingPointsCount} open signal gaps. Addressing secondary categories, description depth, service copy, and unanswered reviews improves eligibility alongside proximity and review velocity.`;
 
   // Optional Live LLM executive synthesis when API key is configured
   const llmInsight = await callLlmJson<{

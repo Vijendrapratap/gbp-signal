@@ -128,7 +128,115 @@ const VERTICAL_MAP: Array<{ match: RegExp; data: VerticalKnowledge }> = [
     },
   },
   {
-    match: /plumb|hvac|electric|roof|clean|repair|contractor|landscap|auto/i,
+    match: /hvac|heating|cooling|air conditioning|furnace/i,
+    data: {
+      schemaType: "HVACBusiness",
+      secondaryCategories: [
+        "Air Conditioning Repair Service",
+        "Heating Contractor",
+        "Furnace Repair Service",
+        "Air Duct Cleaning Service",
+      ],
+      recommendedAttributes: [
+        "24/7 emergency service",
+        "Online estimates",
+        "On-site services",
+        "Financing available",
+        "Credit cards accepted",
+      ],
+      defaultServices: [
+        {
+          name: "AC Repair & Diagnostics",
+          description:
+            "Same-day air conditioning diagnostics and refrigerant/compressor repair across {city} with upfront flat-rate quotes.",
+        },
+        {
+          name: "Furnace & Heat Pump Installation",
+          description:
+            "High-efficiency HVAC system sizing, replacement, and seasonal heating tune-ups backed by multi-year warranties.",
+        },
+        {
+          name: "24/7 Emergency HVAC Dispatch",
+          description:
+            "Rapid-response licensed technicians serving {city} homeowners nights and weekends.",
+        },
+      ],
+      keywordTemplates: [
+        "ac repair {city}",
+        "hvac contractor {city}",
+        "emergency heating repair {city}",
+        "furnace installation near me",
+      ],
+      qnaTemplates: [
+        {
+          q: "Do you offer 24/7 emergency AC or heating repair in {city}?",
+          a: "Yes, {name} dispatches licensed HVAC technicians across {city} 24/7 for no-cool and no-heat emergencies. Call {phone} for immediate dispatch.",
+          kw: "ac repair {city}",
+        },
+        {
+          q: "Do you provide upfront estimates and HVAC replacement financing?",
+          a: "Yes, we provide written flat-rate quotes before any repair begins and offer monthly financing on new high-efficiency HVAC installations.",
+          kw: "hvac contractor {city}",
+        },
+      ],
+    },
+  },
+  {
+    match: /clinic|medspa|med spa|medical|dermat|chiro|physio|urgent care|health/i,
+    data: {
+      schemaType: "MedicalClinic",
+      secondaryCategories: [
+        "Walk-In Clinic",
+        "Medical Spa",
+        "Wellness Center",
+        "Diagnostic Center",
+      ],
+      recommendedAttributes: [
+        "Accepts new patients",
+        "Wheelchair accessible entrance",
+        "Appointment required",
+        "Telehealth available",
+        "Credit cards accepted",
+      ],
+      defaultServices: [
+        {
+          name: "Primary & Preventive Consultation",
+          description:
+            "Comprehensive patient evaluation and personalized care plans in {city} with minimal wait times.",
+        },
+        {
+          name: "Same-Day Acute Care Visit",
+          description:
+            "Prompt diagnostic appointments for urgent non-life-threatening symptoms and follow-up labs.",
+        },
+        {
+          name: "Preventive Wellness & Aesthetics",
+          description:
+            "Evidence-based skin, metabolic, and preventive longevity treatments delivered by licensed clinicians.",
+        },
+      ],
+      keywordTemplates: [
+        "medical clinic {city}",
+        "walk in clinic {city}",
+        "med spa {city}",
+        "clinic accepting new patients near me",
+      ],
+      qnaTemplates: [
+        {
+          q: "Is {name} accepting new patients and walk-in visits in {city}?",
+          a: "Yes, {name} welcomes new patients in {city} with same-week consultations and limited daily same-day slots. Call {phone} or book online.",
+          kw: "clinic accepting new patients near me",
+        },
+        {
+          q: "Which insurance plans or HSA/FSA cards do you accept?",
+          a: "We accept major PPO plans for covered medical visits and HSA/FSA cards for eligible treatments.",
+          kw: "medical clinic {city}",
+        },
+      ],
+    },
+  },
+  {
+    match: /plumb|electric|roof|clean|repair|contractor|landscap|auto/i,
     data: {
       schemaType: "HomeAndConstructionBusiness",
       secondaryCategories: [

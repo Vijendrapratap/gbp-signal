@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { notFound } from "next/navigation";
 import { getBusinessWorkspace } from "@/lib/db";
 import { ensureSeeded } from "@/lib/seed";
@@ -9,6 +10,7 @@ async function ReportContent({
 }: {
   params: Promise<{ slug: string }>;
 }) {
+  await connection();
   const { slug } = await params;
   await ensureSeeded();
   const workspace = getBusinessWorkspace(slug);
@@ -16,7 +18,7 @@ async function ReportContent({
     notFound();
   }
 
-  const { business, latestAudit, fixes } = workspace;
+  const { business, latestAudit, fixes, activities } = workspace;
   const gaps = latestAudit.issues
     .filter((issue) => issue.status !== "passed")
     .sort((a, b) => b.pointsLost - a.pointsLost);
@@ -33,7 +35,7 @@ async function ReportContent({
 
       <header className="pb-6 border-b-2 border-ink">
         <div className="text-[11px] font-mono uppercase tracking-widest text-[var(--signal)] font-semibold">
-          Google Business Profile audit
+          Google Business Profile Completeness &amp; AI-Readiness Report
         </div>
         <div className="mt-4 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
@@ -156,7 +158,7 @@ async function ReportContent({
       )}
 
       {upcoming.length > 0 && (
-        <section className="py-6 space-y-3">
+        <section className="py-6 border-b border-[var(--rule)] space-y-3">
           <h2 className="text-[11px] font-mono uppercase tracking-wider text-ink-tertiary">
             Next 30 days
           </h2>
@@ -171,6 +173,29 @@ async function ReportContent({
               </li>
             ))}
           </ol>
+        </section>
+      )}
+
+      {(activities ?? []).length > 0 && (
+        <section className="py-6 space-y-3">
+          <h2 className="text-[11px] font-mono uppercase tracking-wider text-ink-tertiary">
+            Proof-of-work activity log
+          </h2>
+          <ul className="divide-y divide-[var(--rule)]">
+            {(activities ?? []).slice(0, 12).map((act) => (
+              <li key={act.id} className="py-2 flex items-baseline justify-between gap-3 text-sm">
+                <div>
+                  <span className="text-ink font-medium">{act.summary}</span>
+                  {act.detail && (
+                    <span className="text-ink-tertiary text-xs ml-2">· {act.detail}</span>
+                  )}
+                </div>
+                <span className="font-mono text-xs text-ink-muted shrink-0">
+                  {act.createdAt.slice(0, 10)}
+                </span>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
     </div>

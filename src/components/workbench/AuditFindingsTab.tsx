@@ -262,7 +262,7 @@ export function AuditFindingsTab({
             <div className="flex items-center gap-2">
               <Trophy className="w-4 h-4 text-[var(--signal)]" />
               <h3 className="font-[family-name:var(--font-display)] text-base font-semibold text-ink">
-                Local 3-Pack Gap Visualizer
+                Category Benchmark (Illustrative)
               </h3>
             </div>
             <div className="inline-flex p-0.5 bg-paper-inset rounded-[6px] border border-[var(--rule)]">
@@ -354,6 +354,9 @@ export function AuditFindingsTab({
                     </span>
                     <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 bg-paper-recessed border border-[var(--rule)] rounded-[4px] text-ink-tertiary">
                       {kw.intent.replace("_", " ")}
+                    </span>
+                    <span className="text-[10px] font-mono text-ink-muted">
+                      Vol: {kw.estimatedMonthlyDemand}
                     </span>
                   </div>
                   <p className="text-xs text-ink-tertiary mt-0.5 truncate">

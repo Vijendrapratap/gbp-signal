@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetDbForTests, saveIntegrationSecrets } from "../db";
-import { buildGbpUpdate, pushUpdateToGbpApi } from "../agents/gbp-connector";
+import {
+  buildGbpUpdate,
+  lookupGooglePlace,
+  pushUpdateToGbpApi,
+} from "../agents/gbp-connector";
 
 beforeEach(() => {
   process.env.GBP_DB_PATH = ":memory:";
@@ -45,9 +49,58 @@ describe("buildGbpUpdate", () => {
     });
   });
 
-  it("does not invent a Google payload for categories or schema", () => {
+  it("does not invent a Google payload for categories or schema, and maps services", () => {
     expect(buildGbpUpdate("secondaryCategories", "[]")).toBeNull();
     expect(buildGbpUpdate("schema", "<script></script>")).toBeNull();
+    const svcUpdate = buildGbpUpdate(
+      "services",
+      JSON.stringify([{ name: "AC Tune-Up", description: "24-point check" }])
+    );
+    expect(svcUpdate?.updateMask).toBe("serviceItems");
+    expect(svcUpdate?.body).toEqual({
+      serviceItems: [
+        {
+          freeFormServiceItem: {
+            label: { displayName: "AC Tune-Up", description: "24-point check" },
+          },
+        },
+      ],
+    });
+  });
+
+  it("parses Places addressComponents cleanly and defaults isVerified to false", async () => {
+    saveIntegrationSecrets({ googlePlacesApiKey: "places-test-key" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          places: [
+            {
+              id: "place_123",
+              displayName: { text: "Peak HVAC" },
+              formattedAddress: "500 Pine St, Denver, CO 80202, USA",
+              addressComponents: [
+                { longText: "500", types: ["street_number"] },
+                { longText: "Pine St", types: ["route"] },
+                { longText: "Denver", types: ["locality"] },
+                { shortText: "CO", types: ["administrative_area_level_1"] },
+                { longText: "80202", types: ["postal_code"] },
+                { shortText: "US", types: ["country"] },
+              ],
+            },
+          ],
+        }),
+      })
+    );
+
+    const result = await lookupGooglePlace("Peak HVAC Denver");
+    expect(result.found).toBe(true);
+    expect(result.business?.address).toBe("500 Pine St");
+    expect(result.business?.city).toBe("Denver");
+    expect(result.business?.state).toBe("CO");
+    expect(result.business?.postalCode).toBe("80202");
+    expect(result.business?.isVerified).toBe(false);
   });
 });
 

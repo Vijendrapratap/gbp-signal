@@ -11,10 +11,10 @@ Most local businesses lose Google Maps / Local 3-Pack visibility due to silent p
 **GBP Signal** turns this into a repeatable, measurable agent workflow:
 
 1. **Zero-Friction Intake:** Businesses can be onboarded from GBP Takeout JSON, CSV exports, pasted key-value notes, a guided manual form, or a live Google Places API search.
-2. **Evidence-Based Audit (0–100):** Every profile is scored across 6 weighted Local SEO pillars, producing an exact list of missing points, competitor benchmarks, keyword gaps, and a 30-day execution roadmap.
-3. **Human-in-the-Loop Fix Workbench:** Agents propose concrete, diff-ready optimizations (`Current` vs. `Agent Proposal`) that can be edited, copied, or applied in one click—immediately updating the stored profile and recalculating the audit score.
-4. **Reputation & Activity Agents:** Draft tone-matched review replies (weaving local/service keywords naturally), weekly Google Posts (Updates, Offers, Events), and pre-seeded customer Q&As.
-5. **Service-Ready Client Delivery:** Multi-client switcher + printable/shareable `/report/[slug]` executive audit reports so an agency team can serve multiple businesses from one desk.
+2. **Evidence-Based Audit (0–100):** Every profile is scored across 6 weighted Local SEO & AI-Answer Readiness pillars, producing an exact list of missing points, illustrative category benchmarks, honest keyword coverage gaps, and a 30-day execution roadmap.
+3. **Human-in-the-Loop Fix Workbench:** Agents propose concrete, diff-ready optimizations (`Current` vs. `Agent Proposal`) that can be edited, copied, applied individually, or batch-applied (`apply_all`)—immediately updating the stored profile and recalculating the audit score.
+4. **Reputation, Posts & AI-Answer FAQ Agents:** Draft tone-matched review replies (weaving local/service keywords naturally), weekly Google Posts (Updates, Offers, Events), and Website FAQs with `FAQPage` JSON-LD schema (replacing deprecated Google Q&A APIs for Google's AI "Ask" surface).
+5. **Fleet Management, Proof-of-Work & Reporting:** Multi-client Fleet Overview (`FleetOverviewTab`), immutable `activity_logs` ledger (`ActivityLedgerTab`), and printable `/report/[slug]` executive reports.
 6. **Zero-Key Default + Live AI/Google Upgrade:** Works offline/locally out of the box via a deterministic 32-point GBP rubric, and automatically upgrades to live Gemini / OpenAI synthesis, Google Places lookup, and GBP OAuth sync when keys are provided.
 
 ---
@@ -122,14 +122,14 @@ SQLite file defaults to `data/gbp-signal.db` (overridable via `GBP_DB_PATH`, e.g
 | `/api/businesses/[id]` | `PATCH` | Update business fields and re-run audit |
 | `/api/businesses/[id]` | `DELETE` | Delete business (cascades audits, fixes, reviews, posts, Q&A) |
 | `/api/businesses/[id]/audit` | `POST` | Re-run multi-agent audit and refresh pending fixes |
-| `/api/businesses/[id]/fixes` | `PATCH` | `{ fixId, action: "apply" \| "approve" \| "dismiss" \| "edit", proposedValue? }` |
+| `/api/businesses/[id]/fixes` | `PATCH` | `{ action: "apply_all" }` or `{ fixId, action: "apply" \| "approve" \| "dismiss" \| "edit", proposedValue? }` |
 | `/api/businesses/[id]/reviews` | `POST` | Log new review + auto-draft reply |
 | `/api/businesses/[id]/reviews` | `PATCH` | `{ action: "draft" \| "draft_all" \| "publish", reviewId?, tone?, replyText? }` |
 | `/api/businesses/[id]/posts` | `POST` | Draft a new GBP post (`postType`, `topic?`) |
-| `/api/businesses/[id]/posts` | `PATCH` | Update post status (`draft`, `scheduled`, `published`) or copy |
-| `/api/businesses/[id]/qna` | `POST` | Generate vertical-specific seed Q&A entries |
-| `/api/businesses/[id]/qna` | `PATCH` | Update Q&A status (`draft`, `approved`, `published`) |
-| `/api/integrations` | `GET` / `POST` | Read masked connector status or save server-side API keys |
+| `/api/businesses/[id]/posts` | `PATCH` | Update post status (`draft`, `scheduled`, `published`) or copy (deduplicated counter) |
+| `/api/businesses/[id]/qna` | `POST` | Generate vertical-specific Website FAQs for `FAQPage` schema & AI-answer readiness |
+| `/api/businesses/[id]/qna` | `PATCH` | Update Website FAQ status (`draft`, `approved`, `published`) |
+| `/api/integrations` | `GET` / `POST` | Read masked connector status or save server-side API keys (protected by `GBP_API_SECRET` when set) |
 
 ---
 

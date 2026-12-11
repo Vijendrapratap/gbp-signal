@@ -1,15 +1,19 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import {
   getBusinessWorkspace,
   getIntegrationConfigStatus,
   listBusinesses,
+  listFleetSummaries,
 } from "@/lib/db";
 import { ensureSeeded } from "@/lib/seed";
 import { GbpWorkbench } from "@/components/workbench/GbpWorkbench";
 
 async function WorkbenchLoader() {
+  await connection();
   await ensureSeeded();
   const businesses = listBusinesses();
+  const fleet = listFleetSummaries();
   const first = businesses[0];
   const workspace = first ? getBusinessWorkspace(first.id) : null;
   const integrations = getIntegrationConfigStatus();
@@ -25,6 +29,7 @@ async function WorkbenchLoader() {
   return (
     <GbpWorkbench
       initialBusinesses={businesses}
+      initialFleet={fleet}
       initialWorkspace={workspace}
       initialIntegrations={integrations}
     />

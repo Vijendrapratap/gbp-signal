@@ -1,18 +1,30 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { requireApiSecret } from "@/lib/auth";
 import { getBusinessWorkspace, updateAgentFix } from "@/lib/db";
-import { applyAgentFixToBusiness } from "@/lib/workspace-service";
+import {
+  applyAgentFixToBusiness,
+  applyAllPendingFixes,
+} from "@/lib/workspace-service";
 
-const PatchFixSchema = z.object({
-  fixId: z.string().min(1),
-  action: z.enum(["apply", "approve", "dismiss", "edit"]),
-  proposedValue: z.string().optional(),
-});
+const PatchFixSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("apply_all"),
+  }),
+  z.object({
+    action: z.enum(["apply", "approve", "dismiss", "edit"]),
+    fixId: z.string().min(1),
+    proposedValue: z.string().optional(),
+  }),
+]);
 
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const denied = requireApiSecret(request);
+  if (denied) return denied;
+
   const { id } = await params;
   const json = await request.json();
   const parsed = PatchFixSchema.safeParse(json);
@@ -21,6 +33,14 @@ export async function PATCH(
       { error: "Invalid fix action", details: parsed.error.flatten() },
       { status: 400 }
     );
+  }
+
+  if (parsed.data.action === "apply_all") {
+    const result = await applyAllPendingFixes(id);
+    if (!result.workspace) {
+      return NextResponse.json({ error: "Business not found" }, { status: 404 });
+    }
+    return NextResponse.json(result);
   }
 
   const { fixId, action, proposedValue } = parsed.data;
@@ -37,7 +57,10 @@ export async function PATCH(
     }
     const result = await applyAgentFixToBusiness(id, fixId);
     if (!result.workspace) {
-      return NextResponse.json({ error: "Fix or business not found" }, { status: 404 });
+      return NextResponse.json(
+        { error: "Fix or business not found" },
+        { status: 404 }
+      );
     }
     return NextResponse.json(result);
   }

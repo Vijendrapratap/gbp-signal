@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { requireApiSecret } from "@/lib/auth";
 import {
   createPost,
   getBusinessByIdOrSlug,
   getBusinessWorkspace,
+  getPostById,
+  logActivity,
   updateBusiness,
   updatePost,
 } from "@/lib/db";
@@ -26,6 +29,9 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const denied = requireApiSecret(request);
+  if (denied) return denied;
+
   const { id } = await params;
   const business = getBusinessByIdOrSlug(id);
   if (!business) {
@@ -43,6 +49,13 @@ export async function POST(
     parsed.data.topic
   );
   createPost(post);
+  logActivity({
+    businessId: business.id,
+    actor: "agent",
+    actionType: "post_drafted",
+    summary: `Drafted ${post.postType} post: ${post.title}`,
+  });
+
   const workspace = getBusinessWorkspace(business.id);
   return NextResponse.json({ workspace }, { status: 201 });
 }
@@ -51,6 +64,9 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const denied = requireApiSecret(request);
+  if (denied) return denied;
+
   const { id } = await params;
   const business = getBusinessByIdOrSlug(id);
   if (!business) {
@@ -62,14 +78,26 @@ export async function PATCH(
     return NextResponse.json({ error: "Invalid post update" }, { status: 400 });
   }
 
-  updatePost(parsed.data.postId, {
+  const existing = getPostById(parsed.data.postId);
+  if (!existing || existing.businessId !== business.id) {
+    return NextResponse.json({ error: "Post not found" }, { status: 404 });
+  }
+
+  const wasAlreadyPublished = existing.status === "published";
+  const updated = updatePost(parsed.data.postId, {
     status: parsed.data.status,
     title: parsed.data.title,
     body: parsed.data.body,
   });
 
-  if (parsed.data.status === "published") {
+  if (parsed.data.status === "published" && !wasAlreadyPublished) {
     updateBusiness(business.id, { postsCount: business.postsCount + 1 });
+    logActivity({
+      businessId: business.id,
+      actor: "operator",
+      actionType: "post_published",
+      summary: `Published GBP post: ${updated?.title ?? existing.title}`,
+    });
     const workspace = await runFullAuditAndGenerateFixes(business.id);
     return NextResponse.json({ workspace });
   }

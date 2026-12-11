@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  ActivityLogEntry,
   AgentFix,
   AuditReport,
   BusinessProfile,
@@ -144,6 +145,23 @@ function initSchema(db: DatabaseSync): void {
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS activity_logs (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      actor TEXT NOT NULL,
+      action_type TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_audits_business ON audits(business_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_fixes_business ON agent_fixes(business_id, status);
+    CREATE INDEX IF NOT EXISTS idx_reviews_business ON reviews(business_id, review_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_posts_business ON gbp_posts(business_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_qna_business ON qna_items(business_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_activity_business ON activity_logs(business_id, created_at DESC);
   `);
 
   const columns = db.prepare("PRAGMA table_info(businesses)").all() as { name: string }[];
@@ -650,27 +668,28 @@ export function listPosts(businessId: string): GbpPost[] {
   return rows.map(rowToPost);
 }
 
+export function getPostById(postId: string): GbpPost | null {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM gbp_posts WHERE id = ?").get(postId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToPost(row) : null;
+}
+
 export function updatePost(
   postId: string,
   patch: Partial<Pick<GbpPost, "status" | "title" | "body">>
 ): GbpPost | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM gbp_posts WHERE id = ?").get(postId) as
-    | Record<string, unknown>
-    | undefined;
-  if (!row) return null;
-  const existing = rowToPost(row);
+  const existing = getPostById(postId);
+  if (!existing) return null;
   db.prepare("UPDATE gbp_posts SET status = ?, title = ?, body = ? WHERE id = ?").run(
     patch.status ?? existing.status,
     patch.title ?? existing.title,
     patch.body ?? existing.body,
     postId
   );
-  const updated = db.prepare("SELECT * FROM gbp_posts WHERE id = ?").get(postId) as Record<
-    string,
-    unknown
-  >;
-  return rowToPost(updated);
+  return getPostById(postId);
 }
 
 export function createQna(item: QnaItem): QnaItem {
@@ -699,16 +718,21 @@ export function listQna(businessId: string): QnaItem[] {
   return rows.map(rowToQna);
 }
 
+export function getQnaById(qnaId: string): QnaItem | null {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM qna_items WHERE id = ?").get(qnaId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToQna(row) : null;
+}
+
 export function updateQna(
   qnaId: string,
   patch: Partial<Pick<QnaItem, "status" | "question" | "answer">>
 ): QnaItem | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM qna_items WHERE id = ?").get(qnaId) as
-    | Record<string, unknown>
-    | undefined;
-  if (!row) return null;
-  const existing = rowToQna(row);
+  const existing = getQnaById(qnaId);
+  if (!existing) return null;
   db.prepare(
     "UPDATE qna_items SET status = ?, question = ?, answer = ? WHERE id = ?"
   ).run(
@@ -717,11 +741,98 @@ export function updateQna(
     patch.answer ?? existing.answer,
     qnaId
   );
-  const updated = db.prepare("SELECT * FROM qna_items WHERE id = ?").get(qnaId) as Record<
-    string,
-    unknown
-  >;
-  return rowToQna(updated);
+  return getQnaById(qnaId);
+}
+
+export function logActivity(input: {
+  businessId: string;
+  actor: ActivityLogEntry["actor"];
+  actionType: string;
+  summary: string;
+  detail?: string;
+}): ActivityLogEntry {
+  const db = getDb();
+  const entry: ActivityLogEntry = {
+    id: crypto.randomUUID(),
+    businessId: input.businessId,
+    actor: input.actor,
+    actionType: input.actionType,
+    summary: input.summary,
+    detail: input.detail ?? "",
+    createdAt: new Date().toISOString(),
+  };
+  db.prepare(
+    `INSERT INTO activity_logs (
+      id, business_id, actor, action_type, summary, detail, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    entry.id,
+    entry.businessId,
+    entry.actor,
+    entry.actionType,
+    entry.summary,
+    entry.detail,
+    entry.createdAt
+  );
+  return entry;
+}
+
+export function listActivityLogs(
+  businessId: string,
+  limit = 40
+): ActivityLogEntry[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      "SELECT * FROM activity_logs WHERE business_id = ? ORDER BY created_at DESC LIMIT ?"
+    )
+    .all(businessId, limit) as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: String(row.id),
+    businessId: String(row.business_id),
+    actor: String(row.actor) as ActivityLogEntry["actor"],
+    actionType: String(row.action_type),
+    summary: String(row.summary),
+    detail: String(row.detail ?? ""),
+    createdAt: String(row.created_at),
+  }));
+}
+
+export interface FleetClientSummary {
+  business: BusinessProfile;
+  score: number | null;
+  grade: string;
+  missingPointsCount: number;
+  pendingFixesCount: number;
+  unansweredReviewsCount: number;
+  publishedPosts30d: number;
+}
+
+export function listFleetSummaries(): FleetClientSummary[] {
+  const businesses = listBusinesses();
+  const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000).toISOString();
+  return businesses.map((business) => {
+    const latestAudit = getLatestAudit(business.id);
+    const pendingFixesCount = listAgentFixes(business.id).filter(
+      (f) => f.status === "pending"
+    ).length;
+    const unansweredReviewsCount = listReviews(business.id).filter(
+      (r) => r.replyStatus !== "published"
+    ).length;
+    const publishedPosts30d = listPosts(business.id).filter(
+      (p) => p.status === "published" && p.createdAt >= thirtyDaysAgo
+    ).length;
+
+    return {
+      business,
+      score: latestAudit?.overallScore ?? null,
+      grade: latestAudit?.grade ?? "—",
+      missingPointsCount: latestAudit?.missingPointsCount ?? 0,
+      pendingFixesCount,
+      unansweredReviewsCount,
+      publishedPosts30d,
+    };
+  });
 }
 
 export function getBusinessWorkspace(idOrSlug: string): BusinessWorkspace | null {
@@ -734,6 +845,7 @@ export function getBusinessWorkspace(idOrSlug: string): BusinessWorkspace | null
     reviews: listReviews(business.id),
     posts: listPosts(business.id),
     qna: listQna(business.id),
+    activities: listActivityLogs(business.id),
   };
 }
 

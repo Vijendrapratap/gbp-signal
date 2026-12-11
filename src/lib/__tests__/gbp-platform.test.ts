@@ -8,6 +8,7 @@ import {
 import { parseBusinessUpload } from "../parser";
 import {
   applyAgentFixToBusiness,
+  applyAllPendingFixes,
   runFullAuditAndGenerateFixes,
 } from "../workspace-service";
 import { generateReviewReplyDraft } from "../agents/review-agent";
@@ -131,6 +132,49 @@ describe("Multi-Agent GBP Audit & Fix Pipeline", () => {
     expect(afterSchema.fixes.some((fix) => fix.fieldName === "schema" && fix.status === "applied")).toBe(
       true
     );
+  });
+
+  it("batch-applies all pending fixes in one pass, logs activity, and avoids fake benchmarks", async () => {
+    const biz = createBusiness({
+      name: "Peak Comfort HVAC",
+      primaryCategory: "HVAC Contractor",
+      secondaryCategories: [],
+      address: "500 Pine St",
+      city: "Denver",
+      state: "CO",
+      postalCode: "80202",
+      country: "US",
+      serviceArea: "",
+      phone: "303-555-0144",
+      website: "https://peakcomfort.example.com",
+      description: "HVAC service.",
+      hours: {},
+      attributes: [],
+      services: [],
+      targetKeywords: ["ac repair Denver", "hvac contractor Denver"],
+      photosCount: 3,
+      postsCount: 0,
+      qnaCount: 0,
+      averageRating: 4.7,
+      reviewCount: 35,
+      isVerified: false,
+      mapsUrl: "",
+      placeId: "",
+      gbpLocationName: "",
+      gbpConnected: false,
+    });
+
+    const initialWs = await runFullAuditAndGenerateFixes(biz.id);
+    const audit = initialWs!.latestAudit!;
+    expect(audit.issues.some((i) => i.id === "ai-answer-readiness")).toBe(true);
+    expect(audit.issues.some((i) => i.id === "qna-count")).toBe(false);
+    expect(audit.keywordOpportunities.every((k) => k.estimatedMonthlyDemand === "Not connected")).toBe(true);
+    expect(audit.competitorBenchmarks.every((c) => c.source === "illustrative")).toBe(true);
+
+    const batch = await applyAllPendingFixes(biz.id);
+    expect(batch.appliedCount).toBeGreaterThanOrEqual(5);
+    expect(batch.workspace!.latestAudit!.overallScore).toBeGreaterThan(audit.overallScore);
+    expect(batch.workspace!.activities.length).toBeGreaterThanOrEqual(batch.appliedCount);
   });
 
   it("generates tone-matched review replies, GBP posts, and Q&A seeds", async () => {
