@@ -1,25 +1,37 @@
 import { NextResponse } from "next/server";
+import {
+  readSessionCookieFromHeader,
+  verifySessionToken,
+} from "./session";
 
 /**
- * Optional API bearer/header guard when GBP_API_SECRET is configured.
- * Leaves local single-desk usage frictionless when unset, while allowing
- * deployments to protect mutating endpoints and connector secrets.
+ * Protects mutating APIs and connector secrets when GBP_API_SECRET or
+ * GBP_ADMIN_PASSWORD is configured. Accepts either a bearer/header API secret
+ * (for MCP/cron/automation) or a signed browser session cookie.
  */
 export function requireApiSecret(request: Request): NextResponse | null {
-  const expected = process.env.GBP_API_SECRET?.trim();
-  if (!expected) return null;
+  const apiSecret = process.env.GBP_API_SECRET?.trim();
+  const adminPassword = process.env.GBP_ADMIN_PASSWORD?.trim();
+  if (!apiSecret && !adminPassword) return null;
 
-  const authHeader = request.headers.get("authorization") || "";
-  const bearer = authHeader.startsWith("Bearer ")
-    ? authHeader.slice(7).trim()
-    : "";
-  const headerToken = request.headers.get("x-gbp-secret")?.trim() || "";
-
-  if (bearer !== expected && headerToken !== expected) {
-    return NextResponse.json(
-      { error: "Unauthorized: valid GBP_API_SECRET required." },
-      { status: 401 }
-    );
+  if (apiSecret) {
+    const authHeader = request.headers.get("authorization") || "";
+    const bearer = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const headerToken = request.headers.get("x-gbp-secret")?.trim() || "";
+    if (bearer === apiSecret || headerToken === apiSecret) {
+      return null;
+    }
   }
-  return null;
+
+  const cookieToken = readSessionCookieFromHeader(request.headers.get("cookie"));
+  if (verifySessionToken(cookieToken)) {
+    return null;
+  }
+
+  return NextResponse.json(
+    { error: "Unauthorized: sign in or provide GBP_API_SECRET." },
+    { status: 401 }
+  );
 }

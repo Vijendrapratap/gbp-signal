@@ -5,7 +5,9 @@ import Link from "next/link";
 import {
   AlertCircle,
   ArrowRight,
+  BarChart3,
   Building2,
+  CalendarClock,
   CheckCircle2,
   ClipboardList,
   Compass,
@@ -26,6 +28,7 @@ import type {
   AuditPillarId,
   BusinessProfile,
   BusinessWorkspace,
+  DailyTask,
   GbpPostType,
   IntegrationConfigStatus,
   ReplyTone,
@@ -39,12 +42,15 @@ import { PostsQnaTab } from "./PostsQnaTab";
 import { KeywordResearchPanel } from "./KeywordResearchPanel";
 import { FleetOverviewTab } from "./FleetOverviewTab";
 import { ActivityLedgerTab } from "./ActivityLedgerTab";
+import { DailyOpsTab } from "./DailyOpsTab";
+import { GrowthToolsTab } from "./GrowthToolsTab";
 import { IntakeModal } from "./IntakeModal";
 import { SettingsModal } from "./SettingsModal";
 
 interface GbpWorkbenchProps {
   initialBusinesses: BusinessProfile[];
   initialFleet: FleetClientSummary[];
+  initialDailyTasks: DailyTask[];
   initialWorkspace: BusinessWorkspace;
   initialIntegrations: IntegrationConfigStatus;
 }
@@ -54,18 +60,22 @@ type WorkbenchTab =
   | "fixes"
   | "reviews"
   | "posts"
+  | "growth"
+  | "ops"
   | "activity"
   | "fleet";
 
 export function GbpWorkbench({
   initialBusinesses,
   initialFleet,
+  initialDailyTasks,
   initialWorkspace,
   initialIntegrations,
 }: GbpWorkbenchProps) {
   const [businesses, setBusinesses] =
     useState<BusinessProfile[]>(initialBusinesses);
   const [fleet, setFleet] = useState<FleetClientSummary[]>(initialFleet);
+  const [dailyTasks, setDailyTasks] = useState<DailyTask[]>(initialDailyTasks);
   const [workspace, setWorkspace] =
     useState<BusinessWorkspace>(initialWorkspace);
   const [integrations, setIntegrations] =
@@ -410,6 +420,137 @@ export function GbpWorkbench({
     }
   }
 
+  async function handleRunOpsScan() {
+    setBusyKey("ops_scan");
+    try {
+      const data = await requestJson<{ tasks: DailyTask[] }>("/api/ops", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      setDailyTasks(data.tasks);
+      notify(`Daily Ops scan complete — ${data.tasks.filter((t) => t.status === "open").length} open tasks.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Daily Ops scan failed", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleOpsTaskAction(
+    taskId: string,
+    action: "execute" | "complete" | "dismiss"
+  ) {
+    setBusyKey(`ops_${taskId}`);
+    try {
+      const data = await requestJson<{
+        tasks: DailyTask[];
+        message?: string;
+        businessId?: string;
+      }>("/api/ops", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskId, action }),
+      });
+      setDailyTasks(data.tasks);
+      if (data.businessId === workspace.business.id) {
+        const wsData = await requestJson<{ workspace: BusinessWorkspace }>(
+          `/api/businesses/${workspace.business.id}`
+        );
+        syncWorkspaceState(wsData.workspace);
+      }
+      if (data.message) notify(data.message);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Task action failed", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleSyncKpis() {
+    setBusyKey("sync_kpi");
+    try {
+      const data = await requestJson<{
+        synced: boolean;
+        message: string;
+        workspace: BusinessWorkspace;
+      }>(`/api/businesses/${workspace.business.id}/sync`, { method: "POST" });
+      syncWorkspaceState(data.workspace);
+      notify(data.message, data.synced ? "ok" : "error");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "KPI sync failed", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleLogManualKpi(payload: {
+    periodStart: string;
+    periodEnd: string;
+    calls: number;
+    websiteClicks: number;
+    directionRequests: number;
+  }) {
+    setBusyKey("manual_kpi");
+    try {
+      const data = await requestJson<{ workspace: BusinessWorkspace }>(
+        `/api/businesses/${workspace.business.id}/kpis`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
+      syncWorkspaceState(data.workspace);
+      notify("Saved KPI snapshot.");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not save KPI", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleRunRankScan(keyword: string) {
+    setBusyKey("rank_grid");
+    try {
+      const data = await requestJson<{
+        message: string;
+        workspace: BusinessWorkspace;
+      }>(`/api/businesses/${workspace.business.id}/rank-grid`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keyword, gridSize: 3, radiusKm: 3 }),
+      });
+      syncWorkspaceState(data.workspace);
+      notify(data.message);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Geo-grid scan failed", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleCreateApprovalLink(label: string): Promise<string | null> {
+    setBusyKey("approval_link");
+    try {
+      const data = await requestJson<{ path: string }>(
+        `/api/businesses/${workspace.business.id}/approval-links`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label }),
+        }
+      );
+      notify("Created 14-day Client Approval Portal link.");
+      return data.path;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not create link", "error");
+      return null;
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   const pendingFixes = workspace.fixes.filter((f) => f.status === "pending");
   const pendingFixesCount = pendingFixes.length;
   const pendingReviewsCount = workspace.reviews.filter(
@@ -673,6 +814,18 @@ export function GbpWorkbench({
                 badge: unpublishedContentCount,
               },
               {
+                id: "growth" as const,
+                label: "KPIs & Growth",
+                icon: BarChart3,
+                badge: workspace.kpiSnapshots?.length ?? 0,
+              },
+              {
+                id: "ops" as const,
+                label: "Daily Ops",
+                icon: CalendarClock,
+                badge: dailyTasks.filter((t) => t.status === "open").length,
+              },
+              {
                 id: "activity" as const,
                 label: "Activity Log",
                 icon: History,
@@ -775,6 +928,33 @@ export function GbpWorkbench({
             onPublishPost={handlePublishPost}
             onGenerateQna={handleGenerateQna}
             onPublishQna={handlePublishQna}
+          />
+        )}
+
+        {activeTab === "growth" && (
+          <GrowthToolsTab
+            business={workspace.business}
+            kpiSnapshots={workspace.kpiSnapshots ?? []}
+            rankScans={workspace.rankScans ?? []}
+            approvalTokens={workspace.approvalTokens ?? []}
+            placesConfigured={integrations.googlePlacesConfigured}
+            busyKey={busyKey}
+            onSyncKpis={handleSyncKpis}
+            onLogManualKpi={handleLogManualKpi}
+            onRunRankScan={handleRunRankScan}
+            onCreateApprovalLink={handleCreateApprovalLink}
+          />
+        )}
+
+        {activeTab === "ops" && (
+          <DailyOpsTab
+            tasks={dailyTasks}
+            busyKey={busyKey}
+            onRunScan={handleRunOpsScan}
+            onExecuteTask={(id) => handleOpsTaskAction(id, "execute")}
+            onCompleteTask={(id) => handleOpsTaskAction(id, "complete")}
+            onDismissTask={(id) => handleOpsTaskAction(id, "dismiss")}
+            onSelectBusiness={handleSelectBusiness}
           />
         )}
 

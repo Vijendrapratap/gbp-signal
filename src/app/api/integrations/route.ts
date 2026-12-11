@@ -8,6 +8,8 @@ const SettingsSchema = z.object({
   openaiApiKey: z.string().optional(),
   googlePlacesApiKey: z.string().optional(),
   gbpAccessToken: z.string().optional(),
+  googleClientId: z.string().optional(),
+  googleClientSecret: z.string().optional(),
 });
 
 export async function GET() {

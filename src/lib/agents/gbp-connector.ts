@@ -1,5 +1,6 @@
 import { getRawSecrets } from "../db";
 import type { CreateBusinessInput } from "../db";
+import { getValidBusinessAccessToken } from "./gbp-oauth";
 
 export interface PlacesLookupResult {
   found: boolean;
@@ -299,6 +300,7 @@ export async function listGbpLocations(
 }
 
 export async function pushUpdateToGbpApi(payload: {
+  businessId?: string;
   placeId: string;
   locationName: string;
   field: string;
@@ -316,9 +318,11 @@ export async function pushUpdateToGbpApi(payload: {
     return { synced: false, mode: "staged_local", detail: localOnly };
   }
 
-  const { gbpAccessToken } = getRawSecrets();
-  const resource = gbpLocationResource(payload.locationName);
-  if (!gbpAccessToken || !resource) {
+  const auth = await getValidBusinessAccessToken(payload.businessId);
+  const resource = gbpLocationResource(
+    payload.locationName || auth.locationName
+  );
+  if (!auth.token || !resource) {
     return {
       synced: false,
       mode: "staged_local",
@@ -333,7 +337,7 @@ export async function pushUpdateToGbpApi(payload: {
       {
         method: "PATCH",
         headers: {
-          Authorization: `Bearer ${gbpAccessToken}`,
+          Authorization: `Bearer ${auth.token}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify(update.body),

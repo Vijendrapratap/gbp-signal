@@ -11,6 +11,7 @@ import {
   updatePost,
 } from "@/lib/db";
 import { generateGbpPostDraft } from "@/lib/agents/content-agent";
+import { publishGbpPostToApi } from "@/lib/agents/gbp-sync";
 import { runFullAuditAndGenerateFixes } from "@/lib/workspace-service";
 
 const CreatePostSchema = z.object({
@@ -92,14 +93,19 @@ export async function PATCH(
 
   if (parsed.data.status === "published" && !wasAlreadyPublished) {
     updateBusiness(business.id, { postsCount: business.postsCount + 1 });
+    const gbpPostSync = await publishGbpPostToApi(
+      business.id,
+      updated ?? existing
+    );
     logActivity({
       businessId: business.id,
-      actor: "operator",
+      actor: gbpPostSync.synced ? "gbp_sync" : "operator",
       actionType: "post_published",
       summary: `Published GBP post: ${updated?.title ?? existing.title}`,
+      detail: gbpPostSync.detail,
     });
     const workspace = await runFullAuditAndGenerateFixes(business.id);
-    return NextResponse.json({ workspace });
+    return NextResponse.json({ workspace, syncNote: gbpPostSync.detail });
   }
 
   const workspace = getBusinessWorkspace(business.id);

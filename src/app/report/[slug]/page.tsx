@@ -18,7 +18,8 @@ async function ReportContent({
     notFound();
   }
 
-  const { business, latestAudit, fixes, activities } = workspace;
+  const { business, latestAudit, fixes, activities, kpiSnapshots } = workspace;
+  const latestKpi = kpiSnapshots?.[0];
   const gaps = latestAudit.issues
     .filter((issue) => issue.status !== "passed")
     .sort((a, b) => b.pointsLost - a.pointsLost);
@@ -64,6 +65,40 @@ async function ReportContent({
           {latestAudit.executiveSummary}
         </p>
       </header>
+
+      {latestKpi && (
+        <section className="py-6 border-b border-[var(--rule)]">
+          <h2 className="text-[11px] font-mono uppercase tracking-wider text-ink-tertiary mb-3">
+            30-Day Customer Actions ({latestKpi.periodStart} → {latestKpi.periodEnd})
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="ledger-card p-3">
+              <div className="text-xs text-ink-tertiary">Calls</div>
+              <div className="font-[family-name:var(--font-display)] text-2xl font-bold tabular-nums">
+                {latestKpi.calls}
+              </div>
+            </div>
+            <div className="ledger-card p-3">
+              <div className="text-xs text-ink-tertiary">Website Clicks</div>
+              <div className="font-[family-name:var(--font-display)] text-2xl font-bold tabular-nums">
+                {latestKpi.websiteClicks}
+              </div>
+            </div>
+            <div className="ledger-card p-3">
+              <div className="text-xs text-ink-tertiary">Directions</div>
+              <div className="font-[family-name:var(--font-display)] text-2xl font-bold tabular-nums">
+                {latestKpi.directionRequests}
+              </div>
+            </div>
+            <div className="ledger-card p-3">
+              <div className="text-xs text-ink-tertiary">Impressions</div>
+              <div className="font-[family-name:var(--font-display)] text-2xl font-bold tabular-nums">
+                {latestKpi.searchImpressions + latestKpi.mapsImpressions}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {lead && (
         <section className="py-6 border-b border-[var(--rule)]">

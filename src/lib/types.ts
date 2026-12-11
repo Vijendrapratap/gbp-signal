@@ -195,10 +195,84 @@ export interface QnaItem {
 export interface ActivityLogEntry {
   id: string;
   businessId: string;
-  actor: "agent" | "operator" | "gbp_sync";
+  actor: "agent" | "operator" | "gbp_sync" | "client";
   actionType: string;
   summary: string;
   detail: string;
+  createdAt: string;
+}
+
+export interface GbpConnectionInfo {
+  businessId: string;
+  connected: boolean;
+  accountName: string;
+  locationName: string;
+  connectedEmail: string;
+  expiresAt: string;
+  hasRefreshToken: boolean;
+  updatedAt: string;
+}
+
+export type DailyTaskType =
+  | "unanswered_reviews"
+  | "post_freshness"
+  | "profile_fix"
+  | "photo_cadence"
+  | "verification_pending";
+
+export interface DailyTask {
+  id: string;
+  businessId: string;
+  businessName?: string;
+  taskType: DailyTaskType;
+  title: string;
+  detail: string;
+  priority: AuditSeverity;
+  status: "open" | "completed" | "dismissed";
+  dueDate: string;
+  createdAt: string;
+}
+
+export interface KpiSnapshot {
+  id: string;
+  businessId: string;
+  periodStart: string;
+  periodEnd: string;
+  calls: number;
+  websiteClicks: number;
+  directionRequests: number;
+  searchImpressions: number;
+  mapsImpressions: number;
+  source: "gbp_performance_api" | "manual";
+  createdAt: string;
+}
+
+export interface ApprovalTokenInfo {
+  token: string;
+  businessId: string;
+  label: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface GeoGridCell {
+  row: number;
+  col: number;
+  lat: number;
+  lng: number;
+  rank: number | null;
+  topCompetitor: string;
+}
+
+export interface RankScanResult {
+  id: string;
+  businessId: string;
+  keyword: string;
+  gridSize: number;
+  radiusKm: number;
+  avgRank: number | null;
+  cells: GeoGridCell[];
+  source: "places_api" | "not_configured";
   createdAt: string;
 }
 
@@ -210,6 +284,11 @@ export interface BusinessWorkspace {
   posts: GbpPost[];
   qna: QnaItem[];
   activities: ActivityLogEntry[];
+  connection: GbpConnectionInfo | null;
+  dailyTasks: DailyTask[];
+  kpiSnapshots: KpiSnapshot[];
+  rankScans: RankScanResult[];
+  approvalTokens: ApprovalTokenInfo[];
 }
 
 export interface IntegrationConfigStatus {
@@ -217,5 +296,7 @@ export interface IntegrationConfigStatus {
   openaiConfigured: boolean;
   googlePlacesConfigured: boolean;
   gbpOAuthConfigured: boolean;
+  googleOAuthClientConfigured: boolean;
+  authGuardEnabled: boolean;
   activeAiEngine: string;
 }

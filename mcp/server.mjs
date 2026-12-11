@@ -50,6 +50,38 @@ const tools = [
       additionalProperties: false,
     },
   },
+  {
+    name: "apply_fix",
+    description:
+      "Apply a specific pending fix or all pending fixes ('apply_all') for a business. Uses GBP_API_SECRET if configured.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        businessId: { type: "string" },
+        fixId: {
+          type: "string",
+          description: "Optional fix ID. Omit to batch-apply all pending fixes.",
+        },
+      },
+      required: ["businessId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "draft_review_reply",
+    description: "Draft replies for all pending customer reviews for a business.",
+    inputSchema: {
+      type: "object",
+      properties: { businessId: { type: "string" } },
+      required: ["businessId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "run_daily_ops",
+    description: "Run the fleet-wide Daily Ops SLA scan and return open tasks.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
 ];
 
 function send(message) {
@@ -58,9 +90,14 @@ function send(message) {
 }
 
 async function api(path, options = {}) {
+  const apiSecret = process.env.GBP_API_SECRET?.trim();
   const response = await fetch(`${BASE}${path}`, {
     ...options,
-    headers: { "content-type": "application/json", ...(options.headers || {}) },
+    headers: {
+      "content-type": "application/json",
+      ...(apiSecret ? { authorization: `Bearer ${apiSecret}` } : {}),
+      ...(options.headers || {}),
+    },
     signal: AbortSignal.timeout(20000),
   });
   const text = await response.text();
@@ -125,6 +162,33 @@ async function callTool(name, args) {
       unansweredReviews: workspace.reviews.filter((review) => review.replyStatus !== "published")
         .length,
     };
+  }
+  if (name === "apply_fix") {
+    const payload = args.fixId
+      ? { action: "apply", fixId: args.fixId }
+      : { action: "apply_all" };
+    const data = await api(`/api/businesses/${businessId}/fixes`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    return {
+      syncNote: data.syncNote,
+      newScore: data.workspace?.latestAudit?.overallScore ?? null,
+    };
+  }
+  if (name === "draft_review_reply") {
+    const data = await api(`/api/businesses/${businessId}/reviews`, {
+      method: "PATCH",
+      body: JSON.stringify({ action: "draft_all" }),
+    });
+    return {
+      draftedCount: (data.workspace?.reviews || []).filter(
+        (r) => r.replyStatus === "drafted"
+      ).length,
+    };
+  }
+  if (name === "run_daily_ops") {
+    return api("/api/ops", { method: "POST", body: JSON.stringify({}) });
   }
   throw new Error(`Unknown tool ${name}`);
 }

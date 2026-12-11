@@ -2,17 +2,23 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { decryptSecret, encryptSecret } from "./crypto";
 import type {
   ActivityLogEntry,
   AgentFix,
+  ApprovalTokenInfo,
   AuditReport,
   BusinessProfile,
   BusinessReview,
   BusinessWorkspace,
+  DailyTask,
   FixStatus,
+  GbpConnectionInfo,
   GbpPost,
   IntegrationConfigStatus,
+  KpiSnapshot,
   QnaItem,
+  RankScanResult,
 } from "./types";
 
 let dbInstance: DatabaseSync | null = null;
@@ -156,12 +162,72 @@ function initSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS gbp_connections (
+      business_id TEXT PRIMARY KEY REFERENCES businesses(id) ON DELETE CASCADE,
+      access_token TEXT NOT NULL DEFAULT '',
+      refresh_token TEXT NOT NULL DEFAULT '',
+      expires_at TEXT NOT NULL DEFAULT '',
+      account_name TEXT NOT NULL DEFAULT '',
+      location_name TEXT NOT NULL DEFAULT '',
+      connected_email TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS daily_tasks (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      task_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      priority TEXT NOT NULL DEFAULT 'medium',
+      status TEXT NOT NULL DEFAULT 'open',
+      due_date TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS kpi_snapshots (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      period_start TEXT NOT NULL,
+      period_end TEXT NOT NULL,
+      calls INTEGER NOT NULL DEFAULT 0,
+      website_clicks INTEGER NOT NULL DEFAULT 0,
+      direction_requests INTEGER NOT NULL DEFAULT 0,
+      search_impressions INTEGER NOT NULL DEFAULT 0,
+      maps_impressions INTEGER NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'manual',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS approval_tokens (
+      token TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      label TEXT NOT NULL DEFAULT 'Client Approval Link',
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS rank_scans (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      keyword TEXT NOT NULL,
+      grid_size INTEGER NOT NULL DEFAULT 3,
+      radius_km REAL NOT NULL DEFAULT 3,
+      avg_rank REAL,
+      cells_json TEXT NOT NULL DEFAULT '[]',
+      source TEXT NOT NULL DEFAULT 'not_configured',
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_audits_business ON audits(business_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_fixes_business ON agent_fixes(business_id, status);
     CREATE INDEX IF NOT EXISTS idx_reviews_business ON reviews(business_id, review_date DESC);
     CREATE INDEX IF NOT EXISTS idx_posts_business ON gbp_posts(business_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_qna_business ON qna_items(business_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_activity_business ON activity_logs(business_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tasks_business ON daily_tasks(business_id, status);
+    CREATE INDEX IF NOT EXISTS idx_kpi_business ON kpi_snapshots(business_id, period_end DESC);
+    CREATE INDEX IF NOT EXISTS idx_rank_business ON rank_scans(business_id, created_at DESC);
   `);
 
   const columns = db.prepare("PRAGMA table_info(businesses)").all() as { name: string }[];
@@ -835,6 +901,334 @@ export function listFleetSummaries(): FleetClientSummary[] {
   });
 }
 
+export interface RawGbpConnection {
+  businessId: string;
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: string;
+  accountName: string;
+  locationName: string;
+  connectedEmail: string;
+  updatedAt: string;
+}
+
+export function getRawGbpConnection(businessId: string): RawGbpConnection | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM gbp_connections WHERE business_id = ?")
+    .get(businessId) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    businessId: String(row.business_id),
+    accessToken: decryptSecret(String(row.access_token ?? "")),
+    refreshToken: decryptSecret(String(row.refresh_token ?? "")),
+    expiresAt: String(row.expires_at ?? ""),
+    accountName: String(row.account_name ?? ""),
+    locationName: String(row.location_name ?? ""),
+    connectedEmail: String(row.connected_email ?? ""),
+    updatedAt: String(row.updated_at ?? ""),
+  };
+}
+
+export function getGbpConnectionInfo(businessId: string): GbpConnectionInfo | null {
+  const raw = getRawGbpConnection(businessId);
+  if (!raw) return null;
+  return {
+    businessId: raw.businessId,
+    connected: Boolean(raw.accessToken || raw.refreshToken),
+    accountName: raw.accountName,
+    locationName: raw.locationName,
+    connectedEmail: raw.connectedEmail,
+    expiresAt: raw.expiresAt,
+    hasRefreshToken: Boolean(raw.refreshToken),
+    updatedAt: raw.updatedAt,
+  };
+}
+
+export function saveGbpConnection(input: {
+  businessId: string;
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: string;
+  accountName?: string;
+  locationName?: string;
+  connectedEmail?: string;
+}): GbpConnectionInfo {
+  const db = getDb();
+  const existing = getRawGbpConnection(input.businessId);
+  const now = new Date().toISOString();
+  const nextRefresh = input.refreshToken ?? existing?.refreshToken ?? "";
+  const nextAccount = input.accountName ?? existing?.accountName ?? "";
+  const nextLocation = input.locationName ?? existing?.locationName ?? "";
+  const nextEmail = input.connectedEmail ?? existing?.connectedEmail ?? "";
+  const nextExpires = input.expiresAt ?? existing?.expiresAt ?? "";
+
+  db.prepare(
+    `INSERT INTO gbp_connections (
+      business_id, access_token, refresh_token, expires_at,
+      account_name, location_name, connected_email, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(business_id) DO UPDATE SET
+      access_token = excluded.access_token,
+      refresh_token = excluded.refresh_token,
+      expires_at = excluded.expires_at,
+      account_name = excluded.account_name,
+      location_name = excluded.location_name,
+      connected_email = excluded.connected_email,
+      updated_at = excluded.updated_at`
+  ).run(
+    input.businessId,
+    encryptSecret(input.accessToken),
+    encryptSecret(nextRefresh),
+    nextExpires,
+    nextAccount,
+    nextLocation,
+    nextEmail,
+    now
+  );
+
+  updateBusiness(input.businessId, {
+    gbpConnected: Boolean(input.accessToken || nextRefresh),
+    ...(nextLocation ? { gbpLocationName: nextLocation } : {}),
+  });
+
+  return getGbpConnectionInfo(input.businessId)!;
+}
+
+export function upsertDailyTask(task: DailyTask): DailyTask {
+  const db = getDb();
+  const existing = db
+    .prepare(
+      "SELECT id FROM daily_tasks WHERE business_id = ? AND task_type = ? AND status = 'open' LIMIT 1"
+    )
+    .get(task.businessId, task.taskType) as { id: string } | undefined;
+
+  if (existing) {
+    db.prepare(
+      "UPDATE daily_tasks SET title = ?, detail = ?, priority = ?, due_date = ? WHERE id = ?"
+    ).run(task.title, task.detail, task.priority, task.dueDate, existing.id);
+    return { ...task, id: existing.id };
+  }
+
+  db.prepare(
+    `INSERT INTO daily_tasks (
+      id, business_id, task_type, title, detail, priority, status, due_date, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    task.id,
+    task.businessId,
+    task.taskType,
+    task.title,
+    task.detail,
+    task.priority,
+    task.status,
+    task.dueDate,
+    task.createdAt
+  );
+  return task;
+}
+
+export function listDailyTasks(businessId?: string): DailyTask[] {
+  const db = getDb();
+  const rows = businessId
+    ? (db
+        .prepare(
+          `SELECT t.*, b.name AS business_name FROM daily_tasks t
+           JOIN businesses b ON b.id = t.business_id
+           WHERE t.business_id = ? ORDER BY CASE t.status WHEN 'open' THEN 0 ELSE 1 END, t.created_at DESC`
+        )
+        .all(businessId) as Record<string, unknown>[])
+    : (db
+        .prepare(
+          `SELECT t.*, b.name AS business_name FROM daily_tasks t
+           JOIN businesses b ON b.id = t.business_id
+           ORDER BY CASE t.status WHEN 'open' THEN 0 ELSE 1 END, t.created_at DESC`
+        )
+        .all() as Record<string, unknown>[]);
+
+  return rows.map((row) => ({
+    id: String(row.id),
+    businessId: String(row.business_id),
+    businessName: String(row.business_name ?? ""),
+    taskType: String(row.task_type) as DailyTask["taskType"],
+    title: String(row.title),
+    detail: String(row.detail ?? ""),
+    priority: String(row.priority) as DailyTask["priority"],
+    status: String(row.status) as DailyTask["status"],
+    dueDate: String(row.due_date),
+    createdAt: String(row.created_at),
+  }));
+}
+
+export function updateDailyTaskStatus(
+  taskId: string,
+  status: DailyTask["status"]
+): boolean {
+  const db = getDb();
+  const res = db
+    .prepare("UPDATE daily_tasks SET status = ? WHERE id = ?")
+    .run(status, taskId);
+  return Number(res.changes) > 0;
+}
+
+export function saveKpiSnapshot(snapshot: KpiSnapshot): KpiSnapshot {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO kpi_snapshots (
+      id, business_id, period_start, period_end, calls, website_clicks,
+      direction_requests, search_impressions, maps_impressions, source, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    snapshot.id,
+    snapshot.businessId,
+    snapshot.periodStart,
+    snapshot.periodEnd,
+    snapshot.calls,
+    snapshot.websiteClicks,
+    snapshot.directionRequests,
+    snapshot.searchImpressions,
+    snapshot.mapsImpressions,
+    snapshot.source,
+    snapshot.createdAt
+  );
+  return snapshot;
+}
+
+export function listKpiSnapshots(businessId: string): KpiSnapshot[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      "SELECT * FROM kpi_snapshots WHERE business_id = ? ORDER BY period_end DESC LIMIT 12"
+    )
+    .all(businessId) as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: String(row.id),
+    businessId: String(row.business_id),
+    periodStart: String(row.period_start),
+    periodEnd: String(row.period_end),
+    calls: Number(row.calls),
+    websiteClicks: Number(row.website_clicks),
+    directionRequests: Number(row.direction_requests),
+    searchImpressions: Number(row.search_impressions),
+    mapsImpressions: Number(row.maps_impressions),
+    source: String(row.source) as KpiSnapshot["source"],
+    createdAt: String(row.created_at),
+  }));
+}
+
+export function createApprovalToken(input: {
+  businessId: string;
+  label?: string;
+  expiresInDays?: number;
+}): ApprovalTokenInfo {
+  const db = getDb();
+  const token = crypto.randomBytes(18).toString("base64url");
+  const now = new Date();
+  const expiresAt = new Date(
+    now.getTime() + (input.expiresInDays ?? 14) * 86400000
+  ).toISOString();
+  const entry: ApprovalTokenInfo = {
+    token,
+    businessId: input.businessId,
+    label: input.label?.trim() || "Client Approval Link",
+    expiresAt,
+    createdAt: now.toISOString(),
+  };
+  db.prepare(
+    `INSERT INTO approval_tokens (token, business_id, label, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(
+    entry.token,
+    entry.businessId,
+    entry.label,
+    entry.expiresAt,
+    entry.createdAt
+  );
+  return entry;
+}
+
+export function listApprovalTokens(businessId: string): ApprovalTokenInfo[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      "SELECT * FROM approval_tokens WHERE business_id = ? ORDER BY created_at DESC LIMIT 10"
+    )
+    .all(businessId) as Record<string, unknown>[];
+  return rows.map((r) => ({
+    token: String(r.token),
+    businessId: String(r.business_id),
+    label: String(r.label),
+    expiresAt: String(r.expires_at),
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function getApprovalToken(token: string): ApprovalTokenInfo | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM approval_tokens WHERE token = ?")
+    .get(token) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    token: String(row.token),
+    businessId: String(row.business_id),
+    label: String(row.label),
+    expiresAt: String(row.expires_at),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function getValidApprovalToken(
+  token: string
+): { ok: true; record: ApprovalTokenInfo } | { ok: false; status: 404 | 410; error: string } {
+  const record = getApprovalToken(token);
+  if (!record) return { ok: false, status: 404, error: "Approval link not found" };
+  if (new Date(record.expiresAt).getTime() < Date.now()) {
+    return { ok: false, status: 410, error: "Approval link has expired" };
+  }
+  return { ok: true, record };
+}
+
+export function saveRankScan(scan: RankScanResult): RankScanResult {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO rank_scans (
+      id, business_id, keyword, grid_size, radius_km, avg_rank, cells_json, source, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    scan.id,
+    scan.businessId,
+    scan.keyword,
+    scan.gridSize,
+    scan.radiusKm,
+    scan.avgRank,
+    JSON.stringify(scan.cells),
+    scan.source,
+    scan.createdAt
+  );
+  return scan;
+}
+
+export function listRankScans(businessId: string): RankScanResult[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      "SELECT * FROM rank_scans WHERE business_id = ? ORDER BY created_at DESC LIMIT 10"
+    )
+    .all(businessId) as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: String(row.id),
+    businessId: String(row.business_id),
+    keyword: String(row.keyword),
+    gridSize: Number(row.grid_size),
+    radiusKm: Number(row.radius_km),
+    avgRank: row.avg_rank === null ? null : Number(row.avg_rank),
+    cells: safeJson(row.cells_json, []),
+    source: String(row.source) as RankScanResult["source"],
+    createdAt: String(row.created_at),
+  }));
+}
+
 export function getBusinessWorkspace(idOrSlug: string): BusinessWorkspace | null {
   const business = getBusinessByIdOrSlug(idOrSlug);
   if (!business) return null;
@@ -846,6 +1240,11 @@ export function getBusinessWorkspace(idOrSlug: string): BusinessWorkspace | null
     posts: listPosts(business.id),
     qna: listQna(business.id),
     activities: listActivityLogs(business.id),
+    connection: getGbpConnectionInfo(business.id),
+    dailyTasks: listDailyTasks(business.id),
+    kpiSnapshots: listKpiSnapshots(business.id),
+    rankScans: listRankScans(business.id),
+    approvalTokens: listApprovalTokens(business.id),
   };
 }
 
@@ -854,19 +1253,24 @@ export function getRawSecrets(): {
   openaiApiKey: string;
   googlePlacesApiKey: string;
   gbpAccessToken: string;
+  googleClientId: string;
+  googleClientSecret: string;
 } {
   const db = getDb();
   const rows = db.prepare("SELECT key, value FROM settings").all() as {
     key: string;
     value: string;
   }[];
-  const map = new Map(rows.map((r) => [r.key, r.value]));
+  const map = new Map(rows.map((r) => [r.key, decryptSecret(r.value)]));
   return {
     geminiApiKey: process.env.GEMINI_API_KEY || map.get("geminiApiKey") || "",
     openaiApiKey: process.env.OPENAI_API_KEY || map.get("openaiApiKey") || "",
     googlePlacesApiKey:
       process.env.GOOGLE_PLACES_API_KEY || map.get("googlePlacesApiKey") || "",
     gbpAccessToken: process.env.GBP_ACCESS_TOKEN || map.get("gbpAccessToken") || "",
+    googleClientId: process.env.GOOGLE_CLIENT_ID || map.get("googleClientId") || "",
+    googleClientSecret:
+      process.env.GOOGLE_CLIENT_SECRET || map.get("googleClientSecret") || "",
   };
 }
 
@@ -874,7 +1278,7 @@ export function getIntegrationConfigStatus(): IntegrationConfigStatus {
   const secrets = getRawSecrets();
   const geminiConfigured = Boolean(secrets.geminiApiKey);
   const openaiConfigured = Boolean(secrets.openaiApiKey);
-  let activeAiEngine = "32-Point GBP Expert Rubric (Local)";
+  let activeAiEngine = "32-Point GBP Completeness Rubric (Local)";
   if (geminiConfigured) {
     activeAiEngine = "Gemini Live Agent + GBP Rubric";
   } else if (openaiConfigured) {
@@ -886,6 +1290,12 @@ export function getIntegrationConfigStatus(): IntegrationConfigStatus {
     openaiConfigured,
     googlePlacesConfigured: Boolean(secrets.googlePlacesApiKey),
     gbpOAuthConfigured: Boolean(secrets.gbpAccessToken),
+    googleOAuthClientConfigured: Boolean(
+      secrets.googleClientId && secrets.googleClientSecret
+    ),
+    authGuardEnabled: Boolean(
+      process.env.GBP_API_SECRET || process.env.GBP_ADMIN_PASSWORD
+    ),
     activeAiEngine,
   };
 }
@@ -896,6 +1306,8 @@ export function saveIntegrationSecrets(
     openaiApiKey: string;
     googlePlacesApiKey: string;
     gbpAccessToken: string;
+    googleClientId: string;
+    googleClientSecret: string;
   }>
 ): IntegrationConfigStatus {
   const db = getDb();
@@ -909,7 +1321,7 @@ export function saveIntegrationSecrets(
       if (val.trim() === "") {
         db.prepare("DELETE FROM settings WHERE key = ?").run(key);
       } else {
-        upsert.run(key, val.trim(), now);
+        upsert.run(key, encryptSecret(val.trim()), now);
       }
     }
   }

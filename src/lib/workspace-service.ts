@@ -134,6 +134,7 @@ export async function applyAgentFixToBusiness(
   updateAgentFix(fix.id, { status: "applied" });
 
   const syncResult = await pushUpdateToGbpApi({
+    businessId: business.id,
     placeId: business.placeId,
     locationName: business.gbpLocationName,
     field: fix.fieldName,
@@ -199,6 +200,7 @@ export async function applyAllPendingFixes(businessId: string): Promise<{
     appliedCount += 1;
 
     const syncResult = await pushUpdateToGbpApi({
+      businessId: currentBusiness.id,
       placeId: currentBusiness.placeId,
       locationName: currentBusiness.gbpLocationName,
       field: fix.fieldName,

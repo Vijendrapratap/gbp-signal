@@ -41,6 +41,8 @@ export function SettingsModal({
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [googlePlacesApiKey, setGooglePlacesApiKey] = useState("");
   const [gbpAccessToken, setGbpAccessToken] = useState("");
+  const [googleClientId, setGoogleClientId] = useState("");
+  const [googleClientSecret, setGoogleClientSecret] = useState("");
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [locations, setLocations] = useState<GbpLocationChoice[] | null>(null);
@@ -68,6 +70,9 @@ export function SettingsModal({
     if (googlePlacesApiKey.trim())
       payload.googlePlacesApiKey = googlePlacesApiKey.trim();
     if (gbpAccessToken.trim()) payload.gbpAccessToken = gbpAccessToken.trim();
+    if (googleClientId.trim()) payload.googleClientId = googleClientId.trim();
+    if (googleClientSecret.trim())
+      payload.googleClientSecret = googleClientSecret.trim();
 
     const res = await fetch("/api/integrations", {
       method: "POST",
@@ -81,8 +86,10 @@ export function SettingsModal({
     setOpenaiApiKey("");
     setGooglePlacesApiKey("");
     setGbpAccessToken("");
+    setGoogleClientId("");
+    setGoogleClientSecret("");
     setSaving(false);
-    setSavedMsg("Saved on this server. The token is not a connection until a location is linked.");
+    setSavedMsg("Saved securely (AES-256-GCM encrypted) on this server.");
   }
 
   async function handleFindLocations() {
@@ -242,19 +249,65 @@ export function SettingsModal({
               />
             </label>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="block space-y-1">
+                <span className="font-medium text-ink-secondary">
+                  Google OAuth Client ID
+                </span>
+                <input
+                  type="text"
+                  value={googleClientId}
+                  onChange={(e) => setGoogleClientId(e.target.value)}
+                  placeholder={
+                    status?.googleOAuthClientConfigured
+                      ? "Configured (enter to replace)"
+                      : "123...apps.googleusercontent.com"
+                  }
+                  className="w-full h-9 px-3 font-mono bg-paper-recessed border border-[var(--rule)] rounded-[4px]"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="font-medium text-ink-secondary">
+                  Google OAuth Client Secret
+                </span>
+                <input
+                  type="password"
+                  value={googleClientSecret}
+                  onChange={(e) => setGoogleClientSecret(e.target.value)}
+                  placeholder={
+                    status?.googleOAuthClientConfigured
+                      ? "Configured (enter to replace)"
+                      : "GOCSPX-..."
+                  }
+                  className="w-full h-9 px-3 font-mono bg-paper-recessed border border-[var(--rule)] rounded-[4px]"
+                />
+              </label>
+            </div>
+
             <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-ink-secondary">
                   Location for {businessName}
                 </span>
-                <button
-                  type="button"
-                  onClick={handleFindLocations}
-                  disabled={finding || !status?.gbpOAuthConfigured}
-                  className="h-8 px-2.5 text-xs font-medium border border-[var(--rule)] rounded-[4px] text-ink cursor-pointer disabled:opacity-50"
-                >
-                  {finding ? "Looking..." : "Find locations"}
-                </button>
+                <div className="flex items-center gap-2">
+                  {status?.googleOAuthClientConfigured && (
+                    <a
+                      href={`/api/auth/google?businessId=${encodeURIComponent(businessId)}&redirect=1`}
+                      className="inline-flex items-center h-8 px-2.5 text-xs font-medium text-white bg-[var(--signal)] hover:bg-[var(--signal-hover)] rounded-[4px]"
+                    >
+                      Connect Google OAuth
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleFindLocations}
+                    disabled={finding || !status?.gbpOAuthConfigured}
+                    className="h-8 px-2.5 text-xs font-medium border border-[var(--rule)] rounded-[4px] text-ink cursor-pointer disabled:opacity-50"
+                  >
+                    {finding ? "Looking..." : "Find locations"}
+                  </button>
+                </div>
               </div>
               <p className="font-mono text-[11px] text-ink-tertiary">
                 {locationName || "No location linked"}

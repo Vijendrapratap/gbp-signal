@@ -4,6 +4,7 @@ import {
   getBusinessWorkspace,
   getIntegrationConfigStatus,
   listBusinesses,
+  listDailyTasks,
   listFleetSummaries,
 } from "@/lib/db";
 import { ensureSeeded } from "@/lib/seed";
@@ -14,6 +15,7 @@ async function WorkbenchLoader() {
   await ensureSeeded();
   const businesses = listBusinesses();
   const fleet = listFleetSummaries();
+  const dailyTasks = listDailyTasks();
   const first = businesses[0];
   const workspace = first ? getBusinessWorkspace(first.id) : null;
   const integrations = getIntegrationConfigStatus();
@@ -30,6 +32,7 @@ async function WorkbenchLoader() {
     <GbpWorkbench
       initialBusinesses={businesses}
       initialFleet={fleet}
+      initialDailyTasks={dailyTasks}
       initialWorkspace={workspace}
       initialIntegrations={integrations}
     />
