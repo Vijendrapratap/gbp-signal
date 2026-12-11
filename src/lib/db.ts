@@ -1,0 +1,805 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import type {
+  AgentFix,
+  AuditReport,
+  BusinessProfile,
+  BusinessReview,
+  BusinessWorkspace,
+  FixStatus,
+  GbpPost,
+  IntegrationConfigStatus,
+  QnaItem,
+} from "./types";
+
+let dbInstance: DatabaseSync | null = null;
+let initializedPath: string | null = null;
+
+function resolveDbPath(): string {
+  return process.env.GBP_DB_PATH || path.join(process.cwd(), "data", "gbp-signal.db");
+}
+
+function slugify(input: string): string {
+  const base = input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return base || "business";
+}
+
+function initSchema(db: DatabaseSync): void {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS businesses (
+      id TEXT PRIMARY KEY,
+      slug TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      primary_category TEXT NOT NULL,
+      secondary_categories_json TEXT NOT NULL DEFAULT '[]',
+      address TEXT NOT NULL DEFAULT '',
+      city TEXT NOT NULL DEFAULT '',
+      state TEXT NOT NULL DEFAULT '',
+      postal_code TEXT NOT NULL DEFAULT '',
+      country TEXT NOT NULL DEFAULT 'US',
+      service_area TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      website TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      hours_json TEXT NOT NULL DEFAULT '{}',
+      attributes_json TEXT NOT NULL DEFAULT '[]',
+      services_json TEXT NOT NULL DEFAULT '[]',
+      target_keywords_json TEXT NOT NULL DEFAULT '[]',
+      photos_count INTEGER NOT NULL DEFAULT 0,
+      posts_count INTEGER NOT NULL DEFAULT 0,
+      qna_count INTEGER NOT NULL DEFAULT 0,
+      average_rating REAL NOT NULL DEFAULT 0,
+      review_count INTEGER NOT NULL DEFAULT 0,
+      is_verified INTEGER NOT NULL DEFAULT 0,
+      maps_url TEXT NOT NULL DEFAULT '',
+      place_id TEXT NOT NULL DEFAULT '',
+      gbp_connected INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS audits (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      overall_score INTEGER NOT NULL,
+      grade TEXT NOT NULL,
+      engine_mode TEXT NOT NULL,
+      engine_label TEXT NOT NULL,
+      executive_summary TEXT NOT NULL,
+      pillar_scores_json TEXT NOT NULL,
+      issues_json TEXT NOT NULL,
+      missing_points_count INTEGER NOT NULL,
+      keyword_opportunities_json TEXT NOT NULL,
+      competitor_benchmarks_json TEXT NOT NULL,
+      roadmap_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_fixes (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      audit_id TEXT NOT NULL,
+      agent_name TEXT NOT NULL,
+      field_name TEXT NOT NULL,
+      title TEXT NOT NULL,
+      priority TEXT NOT NULL,
+      estimated_score_lift INTEGER NOT NULL DEFAULT 5,
+      current_value TEXT NOT NULL,
+      proposed_value TEXT NOT NULL,
+      rationale TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS reviews (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      author_name TEXT NOT NULL,
+      rating INTEGER NOT NULL,
+      comment TEXT NOT NULL,
+      review_date TEXT NOT NULL,
+      sentiment TEXT NOT NULL,
+      reply_text TEXT NOT NULL DEFAULT '',
+      draft_reply_text TEXT NOT NULL DEFAULT '',
+      reply_tone TEXT NOT NULL DEFAULT 'warm_local',
+      reply_status TEXT NOT NULL DEFAULT 'unanswered',
+      keywords_used_json TEXT NOT NULL DEFAULT '[]'
+    );
+
+    CREATE TABLE IF NOT EXISTS gbp_posts (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      post_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      cta_type TEXT NOT NULL,
+      cta_url TEXT NOT NULL DEFAULT '',
+      target_keyword TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      scheduled_for TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS qna_items (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      question TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      target_keyword TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+
+  const columns = db.prepare("PRAGMA table_info(businesses)").all() as { name: string }[];
+  if (!columns.some((column) => column.name === "gbp_location_name")) {
+    db.exec("ALTER TABLE businesses ADD COLUMN gbp_location_name TEXT NOT NULL DEFAULT ''");
+  }
+}
+
+export function getDb(): DatabaseSync {
+  const targetPath = resolveDbPath();
+  if (dbInstance && initializedPath === targetPath) {
+    return dbInstance;
+  }
+  if (dbInstance) {
+    dbInstance.close();
+  }
+  if (targetPath !== ":memory:") {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  }
+  const db = new DatabaseSync(targetPath);
+  initSchema(db);
+  dbInstance = db;
+  initializedPath = targetPath;
+  return db;
+}
+
+export function resetDbForTests(): void {
+  if (dbInstance) {
+    dbInstance.close();
+  }
+  dbInstance = null;
+  initializedPath = null;
+}
+
+function safeJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string" || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function rowToBusiness(row: Record<string, unknown>): BusinessProfile {
+  return {
+    id: String(row.id),
+    slug: String(row.slug),
+    name: String(row.name),
+    primaryCategory: String(row.primary_category),
+    secondaryCategories: safeJson(row.secondary_categories_json, []),
+    address: String(row.address ?? ""),
+    city: String(row.city ?? ""),
+    state: String(row.state ?? ""),
+    postalCode: String(row.postal_code ?? ""),
+    country: String(row.country ?? "US"),
+    serviceArea: String(row.service_area ?? ""),
+    phone: String(row.phone ?? ""),
+    website: String(row.website ?? ""),
+    description: String(row.description ?? ""),
+    hours: safeJson(row.hours_json, {}),
+    attributes: safeJson(row.attributes_json, []),
+    services: safeJson(row.services_json, []),
+    targetKeywords: safeJson(row.target_keywords_json, []),
+    photosCount: Number(row.photos_count ?? 0),
+    postsCount: Number(row.posts_count ?? 0),
+    qnaCount: Number(row.qna_count ?? 0),
+    averageRating: Number(row.average_rating ?? 0),
+    reviewCount: Number(row.review_count ?? 0),
+    isVerified: Boolean(row.is_verified),
+    mapsUrl: String(row.maps_url ?? ""),
+    placeId: String(row.place_id ?? ""),
+    gbpLocationName: String(row.gbp_location_name ?? ""),
+    gbpConnected: Boolean(row.gbp_connected),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToAudit(row: Record<string, unknown>): AuditReport {
+  return {
+    id: String(row.id),
+    businessId: String(row.business_id),
+    overallScore: Number(row.overall_score),
+    grade: String(row.grade) as AuditReport["grade"],
+    engineMode: String(row.engine_mode) as AuditReport["engineMode"],
+    engineLabel: String(row.engine_label),
+    executiveSummary: String(row.executive_summary),
+    pillarScores: safeJson(row.pillar_scores_json, []),
+    issues: safeJson(row.issues_json, []),
+    missingPointsCount: Number(row.missing_points_count),
+    keywordOpportunities: safeJson(row.keyword_opportunities_json, []),
+    competitorBenchmarks: safeJson(row.competitor_benchmarks_json, []),
+    roadmap: safeJson(row.roadmap_json, []),
+    createdAt: String(row.created_at),
+  };
+}
+
+function rowToFix(row: Record<string, unknown>): AgentFix {
+  return {
+    id: String(row.id),
+    businessId: String(row.business_id),
+    auditId: String(row.audit_id),
+    agentName: String(row.agent_name),
+    fieldName: String(row.field_name) as AgentFix["fieldName"],
+    title: String(row.title),
+    priority: String(row.priority) as AgentFix["priority"],
+    estimatedScoreLift: Number(row.estimated_score_lift),
+    currentValue: String(row.current_value),
+    proposedValue: String(row.proposed_value),
+    rationale: String(row.rationale),
+    status: String(row.status) as FixStatus,
+    createdAt: String(row.created_at),
+  };
+}
+
+function rowToReview(row: Record<string, unknown>): BusinessReview {
+  return {
+    id: String(row.id),
+    businessId: String(row.business_id),
+    authorName: String(row.author_name),
+    rating: Number(row.rating),
+    comment: String(row.comment),
+    reviewDate: String(row.review_date),
+    sentiment: String(row.sentiment) as BusinessReview["sentiment"],
+    replyText: String(row.reply_text ?? ""),
+    draftReplyText: String(row.draft_reply_text ?? ""),
+    replyTone: String(row.reply_tone ?? "warm_local") as BusinessReview["replyTone"],
+    replyStatus: String(row.reply_status ?? "unanswered") as BusinessReview["replyStatus"],
+    keywordsUsed: safeJson(row.keywords_used_json, []),
+  };
+}
+
+function rowToPost(row: Record<string, unknown>): GbpPost {
+  return {
+    id: String(row.id),
+    businessId: String(row.business_id),
+    postType: String(row.post_type) as GbpPost["postType"],
+    title: String(row.title),
+    body: String(row.body),
+    ctaType: String(row.cta_type) as GbpPost["ctaType"],
+    ctaUrl: String(row.cta_url ?? ""),
+    targetKeyword: String(row.target_keyword ?? ""),
+    status: String(row.status) as GbpPost["status"],
+    scheduledFor: String(row.scheduled_for),
+    createdAt: String(row.created_at),
+  };
+}
+
+function rowToQna(row: Record<string, unknown>): QnaItem {
+  return {
+    id: String(row.id),
+    businessId: String(row.business_id),
+    question: String(row.question),
+    answer: String(row.answer),
+    targetKeyword: String(row.target_keyword ?? ""),
+    status: String(row.status) as QnaItem["status"],
+    createdAt: String(row.created_at),
+  };
+}
+
+export type CreateBusinessInput = Omit<
+  BusinessProfile,
+  "id" | "slug" | "createdAt" | "updatedAt" | "gbpLocationName"
+> & { slug?: string; gbpLocationName?: string };
+
+export function listBusinesses(): BusinessProfile[] {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM businesses ORDER BY updated_at DESC")
+    .all() as Record<string, unknown>[];
+  return rows.map(rowToBusiness);
+}
+
+export function getBusinessByIdOrSlug(idOrSlug: string): BusinessProfile | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM businesses WHERE id = ? OR slug = ? LIMIT 1")
+    .get(idOrSlug, idOrSlug) as Record<string, unknown> | undefined;
+  return row ? rowToBusiness(row) : null;
+}
+
+function ensureUniqueSlug(baseSlug: string): string {
+  const db = getDb();
+  let candidate = baseSlug;
+  let counter = 1;
+  while (db.prepare("SELECT 1 FROM businesses WHERE slug = ?").get(candidate)) {
+    counter += 1;
+    candidate = `${baseSlug}-${counter}`;
+  }
+  return candidate;
+}
+
+export function createBusiness(input: CreateBusinessInput): BusinessProfile {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const id = crypto.randomUUID();
+  const slug = ensureUniqueSlug(slugify(input.slug || `${input.name}-${input.city}`));
+
+  db.prepare(
+    `INSERT INTO businesses (
+      id, slug, name, primary_category, secondary_categories_json,
+      address, city, state, postal_code, country, service_area,
+      phone, website, description, hours_json, attributes_json,
+      services_json, target_keywords_json, photos_count, posts_count,
+      qna_count, average_rating, review_count, is_verified, maps_url,
+      place_id, gbp_connected, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    slug,
+    input.name,
+    input.primaryCategory,
+    JSON.stringify(input.secondaryCategories ?? []),
+    input.address ?? "",
+    input.city ?? "",
+    input.state ?? "",
+    input.postalCode ?? "",
+    input.country ?? "US",
+    input.serviceArea ?? "",
+    input.phone ?? "",
+    input.website ?? "",
+    input.description ?? "",
+    JSON.stringify(input.hours ?? {}),
+    JSON.stringify(input.attributes ?? []),
+    JSON.stringify(input.services ?? []),
+    JSON.stringify(input.targetKeywords ?? []),
+    input.photosCount ?? 0,
+    input.postsCount ?? 0,
+    input.qnaCount ?? 0,
+    input.averageRating ?? 0,
+    input.reviewCount ?? 0,
+    input.isVerified ? 1 : 0,
+    input.mapsUrl ?? "",
+    input.placeId ?? "",
+    input.gbpConnected ? 1 : 0,
+    now,
+    now
+  );
+
+  return getBusinessByIdOrSlug(id)!;
+}
+
+export function updateBusiness(
+  id: string,
+  patch: Partial<Omit<BusinessProfile, "id" | "slug" | "createdAt" | "updatedAt">>
+): BusinessProfile | null {
+  const existing = getBusinessByIdOrSlug(id);
+  if (!existing) return null;
+  const merged = { ...existing, ...patch, gbpConnected: Boolean((patch.gbpLocationName ?? existing.gbpLocationName).trim()) };
+  const now = new Date().toISOString();
+  const db = getDb();
+
+  db.prepare(
+    `UPDATE businesses SET
+      name = ?, primary_category = ?, secondary_categories_json = ?,
+      address = ?, city = ?, state = ?, postal_code = ?, country = ?,
+      service_area = ?, phone = ?, website = ?, description = ?,
+      hours_json = ?, attributes_json = ?, services_json = ?,
+      target_keywords_json = ?, photos_count = ?, posts_count = ?,
+      qna_count = ?, average_rating = ?, review_count = ?,
+      is_verified = ?, maps_url = ?, place_id = ?, gbp_location_name = ?,
+      gbp_connected = ?, updated_at = ?
+    WHERE id = ?`
+  ).run(
+    merged.name,
+    merged.primaryCategory,
+    JSON.stringify(merged.secondaryCategories),
+    merged.address,
+    merged.city,
+    merged.state,
+    merged.postalCode,
+    merged.country,
+    merged.serviceArea,
+    merged.phone,
+    merged.website,
+    merged.description,
+    JSON.stringify(merged.hours),
+    JSON.stringify(merged.attributes),
+    JSON.stringify(merged.services),
+    JSON.stringify(merged.targetKeywords),
+    merged.photosCount,
+    merged.postsCount,
+    merged.qnaCount,
+    merged.averageRating,
+    merged.reviewCount,
+    merged.isVerified ? 1 : 0,
+    merged.mapsUrl,
+    merged.placeId,
+    merged.gbpLocationName,
+    merged.gbpConnected ? 1 : 0,
+    now,
+    existing.id
+  );
+
+  return getBusinessByIdOrSlug(existing.id);
+}
+
+export function deleteBusiness(id: string): boolean {
+  const db = getDb();
+  const result = db.prepare("DELETE FROM businesses WHERE id = ?").run(id);
+  return Number(result.changes) > 0;
+}
+
+export function saveAuditReport(report: AuditReport): AuditReport {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO audits (
+      id, business_id, overall_score, grade, engine_mode, engine_label,
+      executive_summary, pillar_scores_json, issues_json,
+      missing_points_count, keyword_opportunities_json,
+      competitor_benchmarks_json, roadmap_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    report.id,
+    report.businessId,
+    report.overallScore,
+    report.grade,
+    report.engineMode,
+    report.engineLabel,
+    report.executiveSummary,
+    JSON.stringify(report.pillarScores),
+    JSON.stringify(report.issues),
+    report.missingPointsCount,
+    JSON.stringify(report.keywordOpportunities),
+    JSON.stringify(report.competitorBenchmarks),
+    JSON.stringify(report.roadmap),
+    report.createdAt
+  );
+  return report;
+}
+
+export function getLatestAudit(businessId: string): AuditReport | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM audits WHERE business_id = ? ORDER BY created_at DESC LIMIT 1")
+    .get(businessId) as Record<string, unknown> | undefined;
+  return row ? rowToAudit(row) : null;
+}
+
+export function replaceAgentFixes(
+  businessId: string,
+  fixes: AgentFix[]
+): AgentFix[] {
+  const db = getDb();
+  db.prepare("DELETE FROM agent_fixes WHERE business_id = ? AND status = 'pending'").run(
+    businessId
+  );
+  const insert = db.prepare(
+    `INSERT INTO agent_fixes (
+      id, business_id, audit_id, agent_name, field_name, title,
+      priority, estimated_score_lift, current_value, proposed_value,
+      rationale, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  for (const fix of fixes) {
+    insert.run(
+      fix.id,
+      fix.businessId,
+      fix.auditId,
+      fix.agentName,
+      fix.fieldName,
+      fix.title,
+      fix.priority,
+      fix.estimatedScoreLift,
+      fix.currentValue,
+      fix.proposedValue,
+      fix.rationale,
+      fix.status,
+      fix.createdAt
+    );
+  }
+  return listAgentFixes(businessId);
+}
+
+export function listAgentFixes(businessId: string): AgentFix[] {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM agent_fixes WHERE business_id = ? ORDER BY created_at DESC")
+    .all(businessId) as Record<string, unknown>[];
+  return rows.map(rowToFix);
+}
+
+export function getAgentFix(fixId: string): AgentFix | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM agent_fixes WHERE id = ?")
+    .get(fixId) as Record<string, unknown> | undefined;
+  return row ? rowToFix(row) : null;
+}
+
+export function updateAgentFix(
+  fixId: string,
+  patch: Partial<Pick<AgentFix, "status" | "proposedValue">>
+): AgentFix | null {
+  const existing = getAgentFix(fixId);
+  if (!existing) return null;
+  const db = getDb();
+  db.prepare("UPDATE agent_fixes SET status = ?, proposed_value = ? WHERE id = ?").run(
+    patch.status ?? existing.status,
+    patch.proposedValue ?? existing.proposedValue,
+    fixId
+  );
+  return getAgentFix(fixId);
+}
+
+export function createReview(review: BusinessReview): BusinessReview {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO reviews (
+      id, business_id, author_name, rating, comment, review_date,
+      sentiment, reply_text, draft_reply_text, reply_tone,
+      reply_status, keywords_used_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    review.id,
+    review.businessId,
+    review.authorName,
+    review.rating,
+    review.comment,
+    review.reviewDate,
+    review.sentiment,
+    review.replyText,
+    review.draftReplyText,
+    review.replyTone,
+    review.replyStatus,
+    JSON.stringify(review.keywordsUsed)
+  );
+  return review;
+}
+
+export function listReviews(businessId: string): BusinessReview[] {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM reviews WHERE business_id = ? ORDER BY review_date DESC")
+    .all(businessId) as Record<string, unknown>[];
+  return rows.map(rowToReview);
+}
+
+export function updateReview(
+  reviewId: string,
+  patch: Partial<
+    Pick<
+      BusinessReview,
+      "replyText" | "draftReplyText" | "replyTone" | "replyStatus" | "keywordsUsed"
+    >
+  >
+): BusinessReview | null {
+  const db = getDb();
+  const existingRow = db
+    .prepare("SELECT * FROM reviews WHERE id = ?")
+    .get(reviewId) as Record<string, unknown> | undefined;
+  if (!existingRow) return null;
+  const existing = rowToReview(existingRow);
+
+  db.prepare(
+    `UPDATE reviews SET
+      reply_text = ?, draft_reply_text = ?, reply_tone = ?,
+      reply_status = ?, keywords_used_json = ?
+    WHERE id = ?`
+  ).run(
+    patch.replyText ?? existing.replyText,
+    patch.draftReplyText ?? existing.draftReplyText,
+    patch.replyTone ?? existing.replyTone,
+    patch.replyStatus ?? existing.replyStatus,
+    JSON.stringify(patch.keywordsUsed ?? existing.keywordsUsed),
+    reviewId
+  );
+
+  const updated = db
+    .prepare("SELECT * FROM reviews WHERE id = ?")
+    .get(reviewId) as Record<string, unknown>;
+  return rowToReview(updated);
+}
+
+export function createPost(post: GbpPost): GbpPost {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO gbp_posts (
+      id, business_id, post_type, title, body, cta_type, cta_url,
+      target_keyword, status, scheduled_for, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    post.id,
+    post.businessId,
+    post.postType,
+    post.title,
+    post.body,
+    post.ctaType,
+    post.ctaUrl,
+    post.targetKeyword,
+    post.status,
+    post.scheduledFor,
+    post.createdAt
+  );
+  return post;
+}
+
+export function listPosts(businessId: string): GbpPost[] {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM gbp_posts WHERE business_id = ? ORDER BY created_at DESC")
+    .all(businessId) as Record<string, unknown>[];
+  return rows.map(rowToPost);
+}
+
+export function updatePost(
+  postId: string,
+  patch: Partial<Pick<GbpPost, "status" | "title" | "body">>
+): GbpPost | null {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM gbp_posts WHERE id = ?").get(postId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+  const existing = rowToPost(row);
+  db.prepare("UPDATE gbp_posts SET status = ?, title = ?, body = ? WHERE id = ?").run(
+    patch.status ?? existing.status,
+    patch.title ?? existing.title,
+    patch.body ?? existing.body,
+    postId
+  );
+  const updated = db.prepare("SELECT * FROM gbp_posts WHERE id = ?").get(postId) as Record<
+    string,
+    unknown
+  >;
+  return rowToPost(updated);
+}
+
+export function createQna(item: QnaItem): QnaItem {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO qna_items (
+      id, business_id, question, answer, target_keyword, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    item.id,
+    item.businessId,
+    item.question,
+    item.answer,
+    item.targetKeyword,
+    item.status,
+    item.createdAt
+  );
+  return item;
+}
+
+export function listQna(businessId: string): QnaItem[] {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM qna_items WHERE business_id = ? ORDER BY created_at DESC")
+    .all(businessId) as Record<string, unknown>[];
+  return rows.map(rowToQna);
+}
+
+export function updateQna(
+  qnaId: string,
+  patch: Partial<Pick<QnaItem, "status" | "question" | "answer">>
+): QnaItem | null {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM qna_items WHERE id = ?").get(qnaId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+  const existing = rowToQna(row);
+  db.prepare(
+    "UPDATE qna_items SET status = ?, question = ?, answer = ? WHERE id = ?"
+  ).run(
+    patch.status ?? existing.status,
+    patch.question ?? existing.question,
+    patch.answer ?? existing.answer,
+    qnaId
+  );
+  const updated = db.prepare("SELECT * FROM qna_items WHERE id = ?").get(qnaId) as Record<
+    string,
+    unknown
+  >;
+  return rowToQna(updated);
+}
+
+export function getBusinessWorkspace(idOrSlug: string): BusinessWorkspace | null {
+  const business = getBusinessByIdOrSlug(idOrSlug);
+  if (!business) return null;
+  return {
+    business,
+    latestAudit: getLatestAudit(business.id),
+    fixes: listAgentFixes(business.id),
+    reviews: listReviews(business.id),
+    posts: listPosts(business.id),
+    qna: listQna(business.id),
+  };
+}
+
+export function getRawSecrets(): {
+  geminiApiKey: string;
+  openaiApiKey: string;
+  googlePlacesApiKey: string;
+  gbpAccessToken: string;
+} {
+  const db = getDb();
+  const rows = db.prepare("SELECT key, value FROM settings").all() as {
+    key: string;
+    value: string;
+  }[];
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return {
+    geminiApiKey: process.env.GEMINI_API_KEY || map.get("geminiApiKey") || "",
+    openaiApiKey: process.env.OPENAI_API_KEY || map.get("openaiApiKey") || "",
+    googlePlacesApiKey:
+      process.env.GOOGLE_PLACES_API_KEY || map.get("googlePlacesApiKey") || "",
+    gbpAccessToken: process.env.GBP_ACCESS_TOKEN || map.get("gbpAccessToken") || "",
+  };
+}
+
+export function getIntegrationConfigStatus(): IntegrationConfigStatus {
+  const secrets = getRawSecrets();
+  const geminiConfigured = Boolean(secrets.geminiApiKey);
+  const openaiConfigured = Boolean(secrets.openaiApiKey);
+  let activeAiEngine = "32-Point GBP Expert Rubric (Local)";
+  if (geminiConfigured) {
+    activeAiEngine = "Gemini Live Agent + GBP Rubric";
+  } else if (openaiConfigured) {
+    activeAiEngine = "OpenAI Live Agent + GBP Rubric";
+  }
+
+  return {
+    geminiConfigured,
+    openaiConfigured,
+    googlePlacesConfigured: Boolean(secrets.googlePlacesApiKey),
+    gbpOAuthConfigured: Boolean(secrets.gbpAccessToken),
+    activeAiEngine,
+  };
+}
+
+export function saveIntegrationSecrets(
+  patch: Partial<{
+    geminiApiKey: string;
+    openaiApiKey: string;
+    googlePlacesApiKey: string;
+    gbpAccessToken: string;
+  }>
+): IntegrationConfigStatus {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const upsert = db.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  );
+  for (const [key, val] of Object.entries(patch)) {
+    if (typeof val === "string") {
+      if (val.trim() === "") {
+        db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+      } else {
+        upsert.run(key, val.trim(), now);
+      }
+    }
+  }
+  return getIntegrationConfigStatus();
+}

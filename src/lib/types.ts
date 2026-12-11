@@ -1,0 +1,209 @@
+export type BusinessHours = Record<string, string>;
+
+export interface BusinessServiceItem {
+  name: string;
+  description?: string;
+  price?: string;
+}
+
+export interface BusinessProfile {
+  id: string;
+  slug: string;
+  name: string;
+  primaryCategory: string;
+  secondaryCategories: string[];
+  address: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  serviceArea: string;
+  phone: string;
+  website: string;
+  description: string;
+  hours: BusinessHours;
+  attributes: string[];
+  services: BusinessServiceItem[];
+  targetKeywords: string[];
+  photosCount: number;
+  postsCount: number;
+  qnaCount: number;
+  averageRating: number;
+  reviewCount: number;
+  isVerified: boolean;
+  mapsUrl: string;
+  placeId: string;
+  /** Google Business Profile resource, `locations/{id}`. Not a Places place id. */
+  gbpLocationName: string;
+  gbpConnected: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AuditSeverity = "critical" | "high" | "medium" | "low";
+
+export type AuditPillarId =
+  | "identity"
+  | "relevance"
+  | "nap_schema"
+  | "reputation"
+  | "engagement"
+  | "local_pack";
+
+export interface PillarScore {
+  id: AuditPillarId;
+  label: string;
+  score: number;
+  maxScore: number;
+  passedChecks: number;
+  totalChecks: number;
+  summary: string;
+}
+
+export interface AuditIssue {
+  id: string;
+  pillar: AuditPillarId;
+  severity: AuditSeverity;
+  title: string;
+  detail: string;
+  impact: string;
+  recommendation: string;
+  pointsLost: number;
+  status: "missing" | "partial" | "passed";
+}
+
+export interface KeywordOpportunity {
+  keyword: string;
+  intent: "transactional" | "local_pack" | "service" | "near_me";
+  presentInProfile: boolean;
+  estimatedMonthlyDemand: "High" | "Medium" | "Emerging";
+  recommendedPlacement: string;
+}
+
+export interface CompetitorBenchmark {
+  name: string;
+  rating: number;
+  reviews: number;
+  categoriesCount: number;
+  photosCount: number;
+  postsLast30d: number;
+  estimatedPackRank: number;
+}
+
+export interface RoadmapStep {
+  id: string;
+  week: "Week 1" | "Week 2" | "Week 3" | "Week 4";
+  title: string;
+  category: "Profile Fix" | "Reviews" | "Citations" | "Content & Media" | "On-Site SEO";
+  effort: "15m" | "30m" | "1h" | "Ongoing";
+  impact: "High" | "Medium";
+  actionDetail: string;
+  completed?: boolean;
+}
+
+export interface AuditReport {
+  id: string;
+  businessId: string;
+  overallScore: number;
+  grade: "A" | "B" | "C" | "D" | "F";
+  engineMode: "live_llm" | "expert_rubric";
+  engineLabel: string;
+  executiveSummary: string;
+  pillarScores: PillarScore[];
+  issues: AuditIssue[];
+  missingPointsCount: number;
+  keywordOpportunities: KeywordOpportunity[];
+  competitorBenchmarks: CompetitorBenchmark[];
+  roadmap: RoadmapStep[];
+  createdAt: string;
+}
+
+export type FixStatus = "pending" | "approved" | "applied" | "dismissed";
+
+export type FixFieldName =
+  | "description"
+  | "secondaryCategories"
+  | "services"
+  | "attributes"
+  | "website"
+  | "schema"
+  | "hours"
+  | "qna";
+
+export interface AgentFix {
+  id: string;
+  businessId: string;
+  auditId: string;
+  agentName: string;
+  fieldName: FixFieldName;
+  title: string;
+  priority: AuditSeverity;
+  estimatedScoreLift: number;
+  currentValue: string;
+  proposedValue: string;
+  rationale: string;
+  status: FixStatus;
+  createdAt: string;
+}
+
+export type ReplyTone = "warm_local" | "professional_concise" | "service_recovery";
+export type ReplyStatus = "unanswered" | "drafted" | "published";
+
+export interface BusinessReview {
+  id: string;
+  businessId: string;
+  authorName: string;
+  rating: number;
+  comment: string;
+  reviewDate: string;
+  sentiment: "positive" | "neutral" | "negative";
+  replyText: string;
+  draftReplyText: string;
+  replyTone: ReplyTone;
+  replyStatus: ReplyStatus;
+  keywordsUsed: string[];
+}
+
+export type GbpPostType = "update" | "offer" | "event";
+export type GbpPostStatus = "draft" | "scheduled" | "published";
+
+export interface GbpPost {
+  id: string;
+  businessId: string;
+  postType: GbpPostType;
+  title: string;
+  body: string;
+  ctaType: "BOOK" | "CALL" | "LEARN_MORE" | "ORDER";
+  ctaUrl: string;
+  targetKeyword: string;
+  status: GbpPostStatus;
+  scheduledFor: string;
+  createdAt: string;
+}
+
+export interface QnaItem {
+  id: string;
+  businessId: string;
+  question: string;
+  answer: string;
+  targetKeyword: string;
+  status: "draft" | "approved" | "published";
+  createdAt: string;
+}
+
+export interface BusinessWorkspace {
+  business: BusinessProfile;
+  latestAudit: AuditReport | null;
+  fixes: AgentFix[];
+  reviews: BusinessReview[];
+  posts: GbpPost[];
+  qna: QnaItem[];
+}
+
+export interface IntegrationConfigStatus {
+  geminiConfigured: boolean;
+  openaiConfigured: boolean;
+  googlePlacesConfigured: boolean;
+  gbpOAuthConfigured: boolean;
+  activeAiEngine: string;
+}
